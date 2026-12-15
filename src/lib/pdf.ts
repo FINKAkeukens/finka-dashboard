@@ -1,7 +1,10 @@
 // Server-side PDF-generatie via headless Chrome. Op Vercel gebruiken we de
 // serverless-geschikte @sparticuz/chromium-binary + puppeteer-core; lokaal
 // gebruiken we de volledige puppeteer-package (bundelt een eigen Chromium).
-export async function renderPdf(url: string, cookieHeader: string): Promise<Buffer> {
+// footerTemplate: optionele voettekst op elke pagina (Chrome vult daarin
+// <span class="pageNumber"> en <span class="totalPages"> in); de pagina zelf
+// moet daar met een @page-marge onderaan ruimte voor laten.
+export async function renderPdf(url: string, cookieHeader: string, { footerTemplate }: { footerTemplate?: string } = {}): Promise<Buffer> {
   let browser
 
   if (process.env.VERCEL) {
@@ -35,7 +38,11 @@ export async function renderPdf(url: string, cookieHeader: string): Promise<Buff
     // tot de timeout. 'load' (alle initiële resources, incl. afbeeldingen,
     // geladen) is voor deze server-gerenderde print-pagina's voldoende.
     await page.goto(url, { waitUntil: 'load' })
-    const pdf = await page.pdf({ printBackground: true, preferCSSPageSize: true })
+    const pdf = await page.pdf({
+      printBackground: true,
+      preferCSSPageSize: true,
+      ...(footerTemplate ? { displayHeaderFooter: true, headerTemplate: '<span></span>', footerTemplate } : {}),
+    })
     return Buffer.from(pdf)
   } finally {
     await browser.close()

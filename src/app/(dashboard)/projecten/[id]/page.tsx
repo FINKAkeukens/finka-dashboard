@@ -19,12 +19,14 @@ import MaatformulierTab from './MaatformulierTab'
 import KeuzesTab, { type KeuzesSourceProject } from './KeuzesTab'
 import FinancieelTab from './FinancieelTab'
 import AansluitschemaTab from './AansluitschemaTab'
+import MontageTab, { type MontageWallSuggestion } from './MontageTab'
+import { wallLetter } from '@/lib/montage'
 import NotesPanel from './NotesPanel'
 import ProjectNotesButton from './ProjectNotesButton'
 import PortalActivityPanel from './PortalActivityPanel'
 import KeuzemoduleTab from './keuzemodule/KeuzemoduleTab'
 import { ProjectTimeSummary } from '@/components/ProjectTimer'
-import { Appliance, Assignee, ChecklistCategoryItem, ChecklistItem, ChecklistTemplateItem, ConfiguratorOption, ConfiguratorScenario, ConnectionItem, ConnectionSchema, DefaultTexts, EurolineRates, Project, ProjectFinancialItem, ProjectMilestone, ProjectStatus, QuestionnaireCategoryItem, QuestionnaireResponse, QuestionnaireTemplateQuestion, Quote, QuoteDownloadMeta, QUOTE_DOWNLOAD_META_COLUMNS, QuoteItem, QuoteTextSnippet, WerkbladRates, PortalActivity, ProjectDocument, MaatformulierItem, MaatformulierSignoff, CustomerType, StandardDocument, ProjectKeuze } from '@/lib/types'
+import { Appliance, Assignee, ChecklistCategoryItem, ChecklistItem, ChecklistTemplateItem, ConfiguratorOption, ConfiguratorScenario, ConnectionItem, ConnectionSchema, DefaultTexts, EurolineRates, Project, ProjectFinancialItem, ProjectMilestone, ProjectStatus, QuestionnaireCategoryItem, QuestionnaireResponse, QuestionnaireTemplateQuestion, Quote, QuoteDownloadMeta, QUOTE_DOWNLOAD_META_COLUMNS, QuoteItem, QuoteTextSnippet, WerkbladRates, PortalActivity, ProjectDocument, MaatformulierItem, MaatformulierSignoff, CustomerType, StandardDocument, ProjectKeuze, MontageWall, MontageNote } from '@/lib/types'
 import { leadTimeDays, RETIRED_MILESTONE_KEY } from '@/lib/planning'
 import { formatProjectDate, isOnHold, onHoldDays, projectDates, projectPhaseRows } from '@/lib/project-dates'
 import { DEFAULT_TEXTS } from '@/lib/default-texts'
@@ -220,6 +222,38 @@ export default async function ProjectDetailPage({
     connectionSchema = schemaData as ConnectionSchema | null
     vooraanzichtUrls = (latestQuote as { vooraanzicht_urls: string[] | null } | null)?.vooraanzicht_urls ?? []
     aansluitschemaDefaultTexts = defaultTextsData ? { ...DEFAULT_TEXTS, ...(defaultTextsData as DefaultTexts) } : DEFAULT_TEXTS
+  }
+
+  let montageWalls: MontageWall[] = []
+  let montageNotes: MontageNote[] = []
+  let montageSuggestions: MontageWallSuggestion[] = []
+  let montagePlattegrond: string | null = null
+  if (tab === 'montage') {
+    const [{ data: wallsData }, { data: notesData }, { data: schemaData }, { data: latestQuote }] = await Promise.all([
+      supabase.from('finka_montage_walls').select('*').eq('project_id', id).order('sort_order'),
+      supabase.from('finka_montage_notes').select('*').eq('project_id', id),
+      supabase.from('finka_connection_schema').select('wanden').eq('project_id', id).maybeSingle(),
+      supabase
+        .from('finka_quotes')
+        .select('vooraanzicht_urls, plattegrond_url')
+        .eq('project_id', id)
+        .is('archived_at', null)
+        .order('version', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ])
+    montageWalls = (wallsData ?? []) as MontageWall[]
+    montageNotes = (notesData ?? []) as MontageNote[]
+    montagePlattegrond = (latestQuote as { plattegrond_url: string | null } | null)?.plattegrond_url ?? null
+    // Vooraanzichten om over te nemen: de wanden uit het aansluitschema (met
+    // hun naam), anders de vooraanzichten uit de offerte.
+    const wanden = ((schemaData as Pick<ConnectionSchema, 'wanden'> | null)?.wanden ?? []).filter((w) => w.bron_afbeelding_url)
+    montageSuggestions = wanden.length
+      ? wanden.map((w, i) => ({ label: w.label || `Wand ${wallLetter(i)}`, image_url: w.bron_afbeelding_url! }))
+      : ((latestQuote as { vooraanzicht_urls: string[] | null } | null)?.vooraanzicht_urls ?? []).map((url, i) => ({
+          label: `Wand ${wallLetter(i)}`,
+          image_url: url,
+        }))
   }
 
   let documentDownloads: QuoteDownloadMeta[] = []
@@ -473,6 +507,15 @@ export default async function ProjectDetailPage({
           schema={connectionSchema}
           vooraanzichtUrls={vooraanzichtUrls}
           defaultTexts={aansluitschemaDefaultTexts}
+        />
+      ) : tab === 'montage' ? (
+        <MontageTab
+          projectId={id}
+          walls={montageWalls}
+          notes={montageNotes}
+          suggestions={montageSuggestions}
+          quotePlattegrondUrl={montagePlattegrond}
+          customPlattegrondUrl={projectRow.montage_plattegrond_url ?? null}
         />
       ) : tab === 'keuzemodule' ? (
         <KeuzemoduleTab projectId={id} customerId={(project as Project).customer_id} actief={!!(project as Project).keuzemodule_actief} />

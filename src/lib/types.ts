@@ -285,6 +285,8 @@ export interface Project {
   customer_id: string
   // Keuzemodule (feedback per kast) zichtbaar in het klantportaal — migratie-sectie 101.
   keuzemodule_actief?: boolean
+  // Eigen plattegrond voor het tabblad Montage — migratie-sectie 113.
+  montage_plattegrond_url?: string | null
   reference_number: string
   title: string
   status_id: string | null
@@ -1584,6 +1586,42 @@ export interface StockItem {
   status: StockStatus
   target_project_id: string | null
   created_by: string | null
+  created_at: string
+  updated_at: string
+}
+
+// Montage-instructies (tabblad Montage) — migratie-sectie 111.
+export interface MontageWall {
+  id: string
+  project_id: string
+  label: string
+  image_url: string | null
+  // Gemarkeerd vak op de plattegrond, als fracties (0-1) — migratie-sectie 112.
+  plan_rect?: PlanRect | null
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface PlanRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+// wall_id null = algemene notitie, of met x/y een punt op de plattegrond;
+// bij een wand: x/y null = hele wand, anders de plek op het vooraanzicht —
+// x/y als fractie (0-1) van breedte/hoogte.
+export interface MontageNote {
+  id: string
+  project_id: string
+  wall_id: string | null
+  x: number | null
+  y: number | null
+  kast: string | null
+  body: string
+  priority: boolean
   created_at: string
   updated_at: string
 }

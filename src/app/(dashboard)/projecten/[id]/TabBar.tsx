@@ -16,6 +16,7 @@ const tabs = [
   { id: 'keuzes', label: 'Keuzes' },
   { id: 'maatformulier', label: 'Ruimte gereed' },
   { id: 'aansluitschema', label: 'Aansluitschema' },
+  { id: 'montage', label: 'Montage' },
   { id: 'facturen', label: 'Facturen' },
   { id: 'documenten', label: 'Documenten' },
   { id: 'notities', label: 'Notities' },

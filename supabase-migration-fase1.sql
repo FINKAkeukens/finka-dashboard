@@ -3020,3 +3020,53 @@ DROP INDEX IF EXISTS finka_sample_loans_one_open;
 -- het bestellen). Prio-notities staan bovenaan en tellen mee op de knop
 -- "Notities".
 ALTER TABLE finka_project_notes ADD COLUMN IF NOT EXISTS priority BOOLEAN NOT NULL DEFAULT false;
+
+-- 111. Montage-instructies (project → tabblad Montage): per wand een
+-- vooraanzicht-afbeelding (overgenomen uit het aansluitschema/de offerte of
+-- los geüpload) met genummerde punten, plus notities voor de monteurs.
+-- wall_id NULL = algemene notitie; x/y NULL = notitie voor de hele wand,
+-- anders de plek op de afbeelding als fractie (0-1), net als de
+-- aansluitpunten in het aansluitschema.
+CREATE TABLE IF NOT EXISTS finka_montage_walls (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id UUID NOT NULL REFERENCES finka_projects(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT '',
+  image_url TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS finka_montage_walls_project ON finka_montage_walls (project_id);
+ALTER TABLE finka_montage_walls ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Staff only" ON finka_montage_walls;
+CREATE POLICY "Staff only" ON finka_montage_walls FOR ALL TO authenticated USING (is_staff()) WITH CHECK (is_staff());
+GRANT ALL ON TABLE finka_montage_walls TO authenticated, service_role;
+
+CREATE TABLE IF NOT EXISTS finka_montage_notes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  project_id UUID NOT NULL REFERENCES finka_projects(id) ON DELETE CASCADE,
+  wall_id UUID REFERENCES finka_montage_walls(id) ON DELETE CASCADE,
+  x DOUBLE PRECISION,
+  y DOUBLE PRECISION,
+  kast TEXT,
+  body TEXT NOT NULL,
+  priority BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS finka_montage_notes_project ON finka_montage_notes (project_id);
+ALTER TABLE finka_montage_notes ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Staff only" ON finka_montage_notes;
+CREATE POLICY "Staff only" ON finka_montage_notes FOR ALL TO authenticated USING (is_staff()) WITH CHECK (is_staff());
+GRANT ALL ON TABLE finka_montage_notes TO authenticated, service_role;
+
+-- 112. Montage: per wand een gemarkeerd vak op de plattegrond (fracties
+-- 0-1: {x, y, w, h}), in de kleur van die wand — zie wallColor() in
+-- src/lib/montage.ts.
+ALTER TABLE finka_montage_walls ADD COLUMN IF NOT EXISTS plan_rect JSONB;
+
+-- 113. Montage: eigen plattegrond per project (tabblad Montage), als de
+-- offerte er geen heeft of er een andere nodig is. NULL = die van de offerte.
+-- Opmerkingen óp de plattegrond zijn finka_montage_notes met wall_id NULL en
+-- x/y gevuld (wall_id NULL zonder x/y = algemene notitie).
+ALTER TABLE finka_projects ADD COLUMN IF NOT EXISTS montage_plattegrond_url TEXT;
