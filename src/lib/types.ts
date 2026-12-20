@@ -360,6 +360,21 @@ export interface ProjectFinancialItem {
   updated_at: string
 }
 
+// Eén betaling binnen een kostencategorie (migratie-sectie 114). Heeft een
+// categorie betalingen, dan is werkelijk_bedrag de som ervan.
+export interface ProjectFinancialLine {
+  id: string
+  financial_id: string
+  project_id: string
+  omschrijving: string
+  bedrag: number
+  betaald: boolean
+  // Betaaldatum: gezet bij aanvinken, gewist bij uitvinken (migratie-sectie 115).
+  datum: string | null
+  created_at: string
+  updated_at: string
+}
+
 // ---------------------------------------------------------------------------
 // Winst- en verliesrekening (/financieel) — bedrijfskosten die niet aan één
 // project hangen (huur, personeel, ...), plus het belastingpercentage om

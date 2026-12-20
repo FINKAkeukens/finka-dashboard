@@ -26,7 +26,7 @@ import ProjectNotesButton from './ProjectNotesButton'
 import PortalActivityPanel from './PortalActivityPanel'
 import KeuzemoduleTab from './keuzemodule/KeuzemoduleTab'
 import { ProjectTimeSummary } from '@/components/ProjectTimer'
-import { Appliance, Assignee, ChecklistCategoryItem, ChecklistItem, ChecklistTemplateItem, ConfiguratorOption, ConfiguratorScenario, ConnectionItem, ConnectionSchema, DefaultTexts, EurolineRates, Project, ProjectFinancialItem, ProjectMilestone, ProjectStatus, QuestionnaireCategoryItem, QuestionnaireResponse, QuestionnaireTemplateQuestion, Quote, QuoteDownloadMeta, QUOTE_DOWNLOAD_META_COLUMNS, QuoteItem, QuoteTextSnippet, WerkbladRates, PortalActivity, ProjectDocument, MaatformulierItem, MaatformulierSignoff, CustomerType, StandardDocument, ProjectKeuze, MontageWall, MontageNote } from '@/lib/types'
+import { Appliance, Assignee, ChecklistCategoryItem, ChecklistItem, ChecklistTemplateItem, ConfiguratorOption, ConfiguratorScenario, ConnectionItem, ConnectionSchema, DefaultTexts, EurolineRates, Project, ProjectFinancialItem, ProjectFinancialLine, ProjectMilestone, ProjectStatus, QuestionnaireCategoryItem, QuestionnaireResponse, QuestionnaireTemplateQuestion, Quote, QuoteDownloadMeta, QUOTE_DOWNLOAD_META_COLUMNS, QuoteItem, QuoteTextSnippet, WerkbladRates, PortalActivity, ProjectDocument, MaatformulierItem, MaatformulierSignoff, CustomerType, StandardDocument, ProjectKeuze, MontageWall, MontageNote } from '@/lib/types'
 import { leadTimeDays, RETIRED_MILESTONE_KEY } from '@/lib/planning'
 import { formatProjectDate, isOnHold, onHoldDays, projectDates, projectPhaseRows } from '@/lib/project-dates'
 import { DEFAULT_TEXTS } from '@/lib/default-texts'
@@ -183,10 +183,12 @@ export default async function ProjectDetailPage({
   }
 
   let financialItems: ProjectFinancialItem[] = []
+  let financialLines: ProjectFinancialLine[] = []
   let financialBtwPercentage = 21
   if (tab === 'financieel') {
-    const [{ data: financialsData }, { data: latestQuote }] = await Promise.all([
+    const [{ data: financialsData }, { data: linesData }, { data: latestQuote }] = await Promise.all([
       supabase.from('finka_project_financials').select('*').eq('project_id', id),
+      supabase.from('finka_project_financial_lines').select('*').eq('project_id', id).order('created_at'),
       supabase
         .from('finka_quotes')
         .select('btw_percentage')
@@ -197,6 +199,7 @@ export default async function ProjectDetailPage({
         .maybeSingle(),
     ])
     financialItems = (financialsData ?? []) as ProjectFinancialItem[]
+    financialLines = (linesData ?? []) as ProjectFinancialLine[]
     financialBtwPercentage = (latestQuote as { btw_percentage: number } | null)?.btw_percentage ?? 21
   }
 
@@ -456,6 +459,7 @@ export default async function ProjectDetailPage({
       ) : tab === 'financieel' ? (
         <FinancieelTab
           items={financialItems}
+          lines={financialLines}
           btwPercentage={financialBtwPercentage}
           akkoordDate={dates.akkoord.date}
           afrondingDate={dates.afronding.date}

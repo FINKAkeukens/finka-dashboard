@@ -1,11 +1,12 @@
 'use client'
 
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
+import { ChevronRight, Plus, Trash2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { Checkbox } from '@/components/ui/checkbox'
 import { NumberInput } from '@/components/ui/number-input'
 import { formatPrice } from '@/lib/appliance-utils'
-import { CostCategoryKey, ProjectFinancialItem } from '@/lib/types'
+import { CostCategoryKey, ProjectFinancialItem, ProjectFinancialLine } from '@/lib/types'
 import { format } from 'date-fns'
 import { nl } from 'date-fns/locale'
 
@@ -170,11 +171,14 @@ export interface PnlMaand {
 //   offerte akkoord ging — dat is het moment waarop de opbrengst vastligt;
 // - kosten vallen in de maand van hun betaaldatum. Zolang die leeg is (nog
 //   niet betaald, of nooit ingevuld) tellen ze mee in de akkoord-maand, zodat
-//   het totaal onderaan altijd gelijk blijft aan het overzicht hierboven;
+//   het totaal onderaan altijd gelijk blijft aan het overzicht hierboven.
+//   Heeft een categorie losse betalingen, dan telt elke betaling in de maand
+//   waarin die als betaald is aangevinkt (anders in de akkoord-maand);
 // - de reeks loopt van de akkoord-maand tot de afronding, of tot de huidige
 //   maand zolang het project nog loopt.
 export function buildProjectPnl(
   items: ProjectFinancialItem[],
+  lines: ProjectFinancialLine[],
   omzet: number,
   akkoordDate: string | null,
   afrondingDate: string | null
@@ -198,14 +202,18 @@ export function buildProjectPnl(
   const eersteMaand = maanden.get(startKey)!
   eersteMaand.omzet = round2(omzet)
 
-  for (const item of items) {
-    const bedrag = Number(item.werkelijk_bedrag ?? item.begroot_bedrag ?? 0)
-    if (!bedrag) continue
-    const key = item.betaald_op ? item.betaald_op.slice(0, 7) : startKey
-    // Een betaaldatum buiten de reeks (bv. vooruitbetaald vóór akkoord) valt
-    // terug op de dichtstbijzijnde maand binnen de reeks.
+  // Een betaaldatum buiten de reeks (bv. vooruitbetaald vóór akkoord) valt
+  // terug op de dichtstbijzijnde maand binnen de reeks.
+  const boek = (bedrag: number, datum: string | null) => {
+    if (!bedrag) return
+    const key = datum ? datum.slice(0, 7) : startKey
     const doel = maanden.get(key) ?? (key < startKey ? eersteMaand : [...maanden.values()][maanden.size - 1])
     doel.kosten = round2(doel.kosten + bedrag)
+  }
+  for (const item of items) {
+    const own = lines.filter((l) => l.financial_id === item.id)
+    if (own.length) own.forEach((l) => boek(Number(l.bedrag), l.betaald ? l.datum : null))
+    else boek(Number(item.werkelijk_bedrag ?? item.begroot_bedrag ?? 0), item.betaald_op)
   }
 
   return [...maanden.values()].map((m) => ({ ...m, marge: round2(m.omzet - m.kosten) }))
@@ -217,11 +225,13 @@ export function buildProjectPnl(
 // bekend zijn. Elk veld slaat direct op (geen aparte "Opslaan"-knop).
 export default function FinancieelTab({
   items: initialItems,
+  lines: initialLines,
   btwPercentage,
   akkoordDate,
   afrondingDate,
 }: {
   items: ProjectFinancialItem[]
+  lines: ProjectFinancialLine[]
   btwPercentage: number
   // Begin en eind van de PNL per project onderaan — komen uit de projecttijdlijn
   // (akkoord uit de offerte, afronding uit de mijlpaal Oplevering of de
@@ -231,7 +241,82 @@ export default function FinancieelTab({
 }) {
   const supabase = createClient()
   const [items, setItems] = useState<ProjectFinancialItem[]>(initialItems)
+  const [lines, setLines] = useState<ProjectFinancialLine[]>(initialLines)
+  const [open, setOpen] = useState<Set<string>>(new Set())
   const [error, setError] = useState('')
+
+  const linesFor = (itemId: string) => lines.filter((l) => l.financial_id === itemId)
+
+  function toggleOpen(itemId: string) {
+    setOpen((prev) => {
+      const next = new Set(prev)
+      if (next.has(itemId)) next.delete(itemId)
+      else next.add(itemId)
+      return next
+    })
+  }
+
+  // Heeft een categorie betalingen, dan zijn de werkelijke kosten hun som en
+  // staat de categorie op betaald zodra álle betalingen zijn aangevinkt (met
+  // de laatste betaaldatum) — ook in de database, zodat /financieel en de PNL
+  // hetzelfde blijven tonen. Zonder betalingen (laatste weggehaald) vallen de
+  // werkelijke kosten terug op het begrote bedrag.
+  async function syncItem(item: ProjectFinancialItem, nextLines: ProjectFinancialLine[]) {
+    const own = nextLines.filter((l) => l.financial_id === item.id)
+    const patch: Partial<ProjectFinancialItem> = {
+      werkelijk_bedrag: own.length ? round2(own.reduce((sum, l) => sum + Number(l.bedrag), 0)) : null,
+    }
+    if (own.length) {
+      patch.betaald = own.every((l) => l.betaald)
+      patch.betaald_op = patch.betaald ? own.map((l) => l.datum ?? vandaagISO()).sort().at(-1)! : null
+    }
+    setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, ...patch } : i)))
+    const { error: updError } = await supabase
+      .from('finka_project_financials')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', item.id)
+    if (updError) setError(updError.message)
+  }
+
+  async function addLine(item: ProjectFinancialItem) {
+    setError('')
+    const { data, error: insError } = await supabase
+      .from('finka_project_financial_lines')
+      .insert({ financial_id: item.id, project_id: item.project_id })
+      .select()
+      .single()
+    if (insError) return setError(insError.message)
+    const nextLines = [...lines, data as ProjectFinancialLine]
+    setLines(nextLines)
+    setOpen((prev) => new Set(prev).add(item.id))
+    await syncItem(item, nextLines)
+  }
+
+  async function updateLine(
+    item: ProjectFinancialItem,
+    line: ProjectFinancialLine,
+    patch: Partial<Pick<ProjectFinancialLine, 'omschrijving' | 'bedrag' | 'betaald' | 'datum'>>
+  ) {
+    setError('')
+    const nextLines = lines.map((l) => (l.id === line.id ? { ...l, ...patch } : l))
+    setLines(nextLines)
+    const { error: updError } = await supabase
+      .from('finka_project_financial_lines')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', line.id)
+    if (updError) return setError(updError.message)
+    if ('bedrag' in patch || 'betaald' in patch) await syncItem(item, nextLines)
+  }
+
+  async function deleteLine(item: ProjectFinancialItem, line: ProjectFinancialLine) {
+    if (!confirm(`Betaling${line.omschrijving ? ` "${line.omschrijving}"` : ''} verwijderen?`)) return
+    setError('')
+    const { error: delError } = await supabase.from('finka_project_financial_lines').delete().eq('id', line.id)
+    if (delError) return setError(delError.message)
+    const nextLines = lines.filter((l) => l.id !== line.id)
+    setLines(nextLines)
+    await syncItem(item, nextLines)
+  }
 
   function itemFor(category: CostCategoryKey) {
     return items.find((i) => i.category === category)
@@ -285,7 +370,7 @@ export default function FinancieelTab({
 
   // Zelfde omzet (prijs klant, excl. btw) en kosten als hierboven, alleen
   // uitgesplitst per maand — zie buildProjectPnl.
-  const pnlMaanden = buildProjectPnl(items, grandTotal.prijsKlant, akkoordDate, afrondingDate)
+  const pnlMaanden = buildProjectPnl(items, lines, grandTotal.prijsKlant, akkoordDate, afrondingDate)
   const pnlTotaal = pnlMaanden.reduce(
     (t, m) => ({ omzet: round2(t.omzet + m.omzet), kosten: round2(t.kosten + m.kosten), marge: round2(t.marge + m.marge) }),
     { omzet: 0, kosten: 0, marge: 0 }
@@ -296,7 +381,7 @@ export default function FinancieelTab({
       {error && <p className="text-sm text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2.5">{error}</p>}
 
       <p className="text-xs text-[#6B6560]">
-        Begroot (Kosten/Opslag%/Prijs klant) komt uit de geaccordeerde offerte en blijft vastliggen. Vul &quot;Werkelijke kosten&quot; in zodra die bekend zijn — de marge werkelijk laat dan meteen zien wat een afwijking kost.
+        Begroot (Kosten/Opslag%/Prijs klant) komt uit de geaccordeerde offerte en blijft vastliggen. Vul &quot;Werkelijke kosten&quot; in zodra die bekend zijn — de marge werkelijk laat dan meteen zien wat een afwijking kost. Meerdere betalingen voor één onderdeel? Klap het onderdeel open en voeg ze los toe; de werkelijke kosten zijn dan het totaal.
       </p>
 
       <div className="bg-white rounded-xl border border-[#DDD8D2] overflow-x-auto">
@@ -322,9 +407,32 @@ export default function FinancieelTab({
               <tbody key={group.label} className="divide-y divide-[#DDD8D2]">
                 {rows.map((item) => {
                   const f = rowFigures(item)
+                  const own = linesFor(item.id)
+                  const isOpen = open.has(item.id)
                   return (
-                    <tr key={item.id}>
-                      <td className="px-3 py-2.5 align-top text-[#1C1B19]">{CATEGORY_LABELS[item.category]}</td>
+                    <Fragment key={item.id}>
+                    <tr>
+                      <td className="px-3 py-2.5 align-top text-[#1C1B19]">
+                        <button
+                          type="button"
+                          onClick={() => toggleOpen(item.id)}
+                          className="inline-flex items-center gap-1 text-left hover:text-[#8A6A2E]"
+                          title="Betalingen tonen of toevoegen"
+                        >
+                          <ChevronRight size={13} className={`shrink-0 text-[#9A948D] transition-transform ${isOpen ? 'rotate-90' : ''}`} />
+                          {CATEGORY_LABELS[item.category]}
+                        </button>
+                        {/* Dichtgeklapt: de omschrijvingen van de betalingen onder elkaar. */}
+                        {own.length > 0 && !isOpen && (
+                          <ul className="pl-[17px] mt-0.5 space-y-px text-[10px] leading-tight text-[#9A948D]">
+                            {own.map((l) => (
+                              <li key={l.id} className="truncate max-w-40">
+                                {l.omschrijving || 'Betaling zonder omschrijving'}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
                       <td className="px-3 py-2.5 align-top text-right text-[#6B6560]">{formatPrice(f.begroot)}</td>
                       <td className="px-3 py-2.5 align-top text-right text-[#6B6560]">{item.marge_percentage}%</td>
                       <td className="px-3 py-2.5 align-top text-right text-[#1C1B19]">
@@ -333,6 +441,16 @@ export default function FinancieelTab({
                       </td>
                       <td className="px-3 py-2.5 align-top text-right text-[#1C1B19]">{formatPrice(f.prijsKlant)}</td>
                       <td className="px-3 py-2.5 align-top bg-[#C9A96E]/10">
+                        {own.length > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => toggleOpen(item.id)}
+                            title="Som van de betalingen"
+                            className={`w-full text-right text-sm px-2 py-1 text-[#1C1B19] hover:text-[#8A6A2E] ${!item.betaald ? 'opacity-60 italic' : ''}`}
+                          >
+                            {formatPrice(f.werkelijk)}
+                          </button>
+                        ) : (
                         <div
                           className={`flex items-center gap-1.5 rounded px-2 py-1 border border-transparent hover:border-[#DDD8D2] focus-within:border-[#1C1B19] focus-within:bg-white ${
                             !item.betaald ? 'opacity-60' : ''
@@ -351,13 +469,19 @@ export default function FinancieelTab({
                             }`}
                           />
                         </div>
+                        )}
                       </td>
                       <td className="px-2 py-2.5 align-middle text-center">
                         <div className="flex items-center justify-center">
                           <Checkbox
                             checked={item.betaald}
                             onCheckedChange={() => toggleBetaald(item)}
-                            title="Vink aan zodra dit bedrag écht betaald/bevestigd is"
+                            disabled={own.length > 0}
+                            title={
+                              own.length > 0
+                                ? 'Gaat vanzelf aan zodra alle betalingen zijn aangevinkt'
+                                : 'Vink aan zodra dit bedrag écht betaald/bevestigd is'
+                            }
                           />
                         </div>
                       </td>
@@ -369,6 +493,63 @@ export default function FinancieelTab({
                         {f.margeWerkelijkPct != null && <span className="block text-[10px] font-normal">{f.margeWerkelijkPct}%</span>}
                       </td>
                     </tr>
+                    {/* Betalingen als eigen rijen: het bedrag in de kolom Werkelijke
+                        kosten, het vinkje in de kolom Betaald. */}
+                    {isOpen &&
+                      own.map((line) => (
+                        <tr key={line.id} className="bg-[#FBFAF8]">
+                          <td colSpan={5} className="pl-8 pr-3 py-1.5">
+                            <input
+                              defaultValue={line.omschrijving}
+                              onBlur={(e) => e.target.value !== line.omschrijving && updateLine(item, line, { omschrijving: e.target.value })}
+                              placeholder="Omschrijving, bijv. factuur monteur"
+                              className="w-full max-w-md h-8 px-2 text-sm bg-white border border-[#DDD8D2] rounded focus:outline-none focus:border-[#1C1B19]"
+                            />
+                          </td>
+                          <td className="px-3 py-1.5 bg-[#C9A96E]/10">
+                            <div className="flex items-center gap-1.5 h-8 px-2 bg-white border border-[#DDD8D2] rounded focus-within:border-[#1C1B19]">
+                              <span className="text-sm text-[#9A948D] shrink-0">€</span>
+                              <NumberInput
+                                value={Number(line.bedrag)}
+                                onChange={(v) => setLines((prev) => prev.map((l) => (l.id === line.id ? { ...l, bedrag: v } : l)))}
+                                onBlur={(v) => updateLine(item, line, { bedrag: v })}
+                                aria-label="Bedrag"
+                                className="h-auto w-full min-w-0 rounded-none border-0 bg-transparent p-0 text-sm text-right ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0"
+                              />
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5 align-middle text-center">
+                            <div className="flex items-center justify-center">
+                              <Checkbox
+                                checked={line.betaald}
+                                onCheckedChange={() =>
+                                  updateLine(item, line, { betaald: !line.betaald, datum: line.betaald ? null : line.datum ?? vandaagISO() })
+                                }
+                                title="Vink aan zodra deze betaling is gedaan"
+                              />
+                            </div>
+                          </td>
+                          <td colSpan={2} className="px-3 py-1.5">
+                            <button type="button" onClick={() => deleteLine(item, line)} title="Betaling verwijderen">
+                              <Trash2 size={14} className="text-[#9A948D] hover:text-red-600" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    {isOpen && (
+                      <tr className="bg-[#FBFAF8]">
+                        <td colSpan={9} className="pl-8 pr-3 py-2">
+                          <button
+                            type="button"
+                            onClick={() => addLine(item)}
+                            className="inline-flex items-center gap-1 text-xs text-[#6B6560] hover:text-[#1C1B19]"
+                          >
+                            <Plus size={12} /> Betaling toevoegen
+                          </button>
+                        </td>
+                      </tr>
+                    )}
+                    </Fragment>
                   )
                 })}
                 <TotalsRow label={group.label} t={groupTotals} />

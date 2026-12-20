@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 
 // Numerieke input voor bedragen/percentages in de offerte-generator (Offerte
@@ -46,6 +46,7 @@ export function NumberInput({
   const [text, setText] = useState(() => formatForEdit(value))
   const [focused, setFocused] = useState(false)
   const [lastSyncedValue, setLastSyncedValue] = useState(value)
+  const keepSelection = useRef(false)
 
   // Waarde-wijzigingen van buitenaf (bv. een AI-upload die cost_total zet)
   // alleen overnemen als de gebruiker niet middenin het typen zit — anders
@@ -68,7 +69,21 @@ export function NumberInput({
 
   function handleFocus(e: React.FocusEvent<HTMLInputElement>) {
     setFocused(true)
+    // Een 0 hoeft niemand te bewaren: leeg beginnen, zodat een getypt bedrag
+    // niet achter de 0 komt ("0500"). Leeg weer verlaten = gewoon weer 0.
+    if (parseNumber(text) === 0) {
+      setText('')
+      return
+    }
     e.target.select()
+    // Bij aanklikken heft de mouseup die selectie anders meteen weer op,
+    // waarna getypte tekens achter de waarde kwamen — zie handleMouseUp.
+    keepSelection.current = true
+  }
+
+  function handleMouseUp(e: React.MouseEvent<HTMLInputElement>) {
+    if (keepSelection.current) e.preventDefault()
+    keepSelection.current = false
   }
 
   function handleBlur() {
@@ -92,6 +107,7 @@ export function NumberInput({
       disabled={disabled}
       onChange={handleChange}
       onFocus={handleFocus}
+      onMouseUp={handleMouseUp}
       onBlur={handleBlur}
       className={cn(
         'flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-base ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 md:text-sm',

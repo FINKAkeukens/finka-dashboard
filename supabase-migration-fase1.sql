@@ -3070,3 +3070,32 @@ ALTER TABLE finka_montage_walls ADD COLUMN IF NOT EXISTS plan_rect JSONB;
 -- Opmerkingen óp de plattegrond zijn finka_montage_notes met wall_id NULL en
 -- x/y gevuld (wall_id NULL zonder x/y = algemene notitie).
 ALTER TABLE finka_projects ADD COLUMN IF NOT EXISTS montage_plattegrond_url TEXT;
+
+-- 114. Financieel-tabblad: meerdere betalingen per kostencategorie (bijv.
+-- meerdere service-rekeningen), elk met een omschrijving, datum en bedrag.
+-- Zodra een categorie betalingen heeft, is werkelijk_bedrag de som daarvan
+-- (het dashboard houdt dat bij), zodat /financieel ongewijzigd blijft kloppen.
+CREATE TABLE IF NOT EXISTS finka_project_financial_lines (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  financial_id UUID NOT NULL REFERENCES finka_project_financials(id) ON DELETE CASCADE,
+  project_id UUID NOT NULL REFERENCES finka_projects(id) ON DELETE CASCADE,
+  omschrijving TEXT NOT NULL DEFAULT '',
+  bedrag NUMERIC(10,2) NOT NULL DEFAULT 0,
+  datum DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS finka_project_financial_lines_project ON finka_project_financial_lines (project_id);
+ALTER TABLE finka_project_financial_lines ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Staff only" ON finka_project_financial_lines;
+CREATE POLICY "Staff only" ON finka_project_financial_lines FOR ALL TO authenticated USING (is_staff()) WITH CHECK (is_staff());
+GRANT ALL ON TABLE finka_project_financial_lines TO authenticated, service_role;
+
+-- 115. Betalingen per kostencategorie: elk een eigen vinkje "betaald". datum
+-- is voortaan de betaaldatum (gezet bij aanvinken, gewist bij uitvinken; niet
+-- meer zichtbaar) — de PNL per maand gebruikt 'm. Zijn alle betalingen van een
+-- categorie betaald, dan zet het dashboard de categorie zelf ook op betaald.
+ALTER TABLE finka_project_financial_lines ADD COLUMN IF NOT EXISTS betaald BOOLEAN NOT NULL DEFAULT false;
+-- De datums die bij het aanmaken automatisch op "vandaag" zijn gezet, zijn
+-- geen betaaldatums: leegmaken zolang de betaling niet is aangevinkt.
+UPDATE finka_project_financial_lines SET datum = NULL WHERE betaald = false;
