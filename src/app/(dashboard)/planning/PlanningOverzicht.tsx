@@ -4,7 +4,7 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { differenceInCalendarDays, format, startOfDay } from 'date-fns'
 import { nl } from 'date-fns/locale'
-import { CalendarPlus, ListChecks, Plus, Trash2, X } from 'lucide-react'
+import { CalendarPlus, ListChecks, Plus, StickyNote, Trash2, X } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -553,12 +553,12 @@ export default function PlanningOverzicht({
               )}
             </button>
             {compact ? (
-              (e.assignee || e.date || e.notes) && (
+              (e.assignee || e.date) && (
                 <p className="text-[13px] text-[#6B6560] truncate">
-                  {[e.assignee, e.notes].filter(Boolean).join(' · ')}
+                  {e.assignee}
                   {e.date && (
                     <>
-                      {e.assignee || e.notes ? ' · ' : ''}
+                      {e.assignee ? ' · ' : ''}
                       {dateButton(e, date, '')}
                     </>
                   )}
@@ -576,8 +576,14 @@ export default function PlanningOverzicht({
               ) : (
                 'FINKA intern'
               )}
-              {e.notes && <> · {e.notes}</>}
             </p>
+            )}
+            {/* Notitie in een eigen goudkleurig vak, helemaal leesbaar — rood blijft voor prio. */}
+            {e.notes && (
+              <p className="mt-1.5 flex items-start gap-1.5 rounded-r-md border-l-2 border-[#C9A96E] bg-[#FAF3E8] px-2 py-1 text-[13px] text-[#5C4A2A] whitespace-pre-wrap">
+                <StickyNote size={13} className="mt-[3px] shrink-0 text-[#8A6A2E]" />
+                {e.notes}
+              </p>
             )}
           </div>
           {!compact && (
