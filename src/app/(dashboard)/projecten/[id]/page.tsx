@@ -20,6 +20,8 @@ import KeuzesTab, { type KeuzesSourceProject } from './KeuzesTab'
 import FinancieelTab from './FinancieelTab'
 import AansluitschemaTab from './AansluitschemaTab'
 import MontageTab, { type MontageWallSuggestion } from './MontageTab'
+import FacturenTab from './FacturenTab'
+import { MoneybirdCostDocument, MoneybirdSalesInvoice, moneybirdConfigured, purchaseDocumentsForProject, salesInvoicesForProject, toCostDocument } from '@/lib/moneybird'
 import { wallLetter } from '@/lib/montage'
 import NotesPanel from './NotesPanel'
 import ProjectNotesButton from './ProjectNotesButton'
@@ -184,6 +186,8 @@ export default async function ProjectDetailPage({
 
   let financialItems: ProjectFinancialItem[] = []
   let financialLines: ProjectFinancialLine[] = []
+  let moneybirdCosts: MoneybirdCostDocument[] | null = null
+  let moneybirdCostsError: string | null = null
   let financialBtwPercentage = 21
   if (tab === 'financieel') {
     const [{ data: financialsData }, { data: linesData }, { data: latestQuote }] = await Promise.all([
@@ -200,6 +204,13 @@ export default async function ProjectDetailPage({
     ])
     financialItems = (financialsData ?? []) as ProjectFinancialItem[]
     financialLines = (linesData ?? []) as ProjectFinancialLine[]
+    if (moneybirdConfigured()) {
+      try {
+        moneybirdCosts = (await purchaseDocumentsForProject(projectRow.reference_number)).map(toCostDocument)
+      } catch (err) {
+        moneybirdCostsError = err instanceof Error ? err.message : 'Moneybird kon niet worden bereikt.'
+      }
+    }
     financialBtwPercentage = (latestQuote as { btw_percentage: number } | null)?.btw_percentage ?? 21
   }
 
@@ -257,6 +268,19 @@ export default async function ProjectDetailPage({
           label: `Wand ${wallLetter(i)}`,
           image_url: url,
         }))
+  }
+
+  let salesInvoices: MoneybirdSalesInvoice[] = []
+  let salesInvoicesError: string | null = null
+  if (tab === 'facturen') {
+    if (!moneybirdConfigured()) salesInvoicesError = 'Moneybird is nog niet gekoppeld (MONEYBIRD_API_TOKEN / MONEYBIRD_ADMINISTRATION_ID ontbreken).'
+    else {
+      try {
+        salesInvoices = await salesInvoicesForProject(projectRow.reference_number)
+      } catch (err) {
+        salesInvoicesError = err instanceof Error ? err.message : 'Moneybird kon niet worden bereikt.'
+      }
+    }
   }
 
   let documentDownloads: QuoteDownloadMeta[] = []
@@ -460,6 +484,9 @@ export default async function ProjectDetailPage({
         <FinancieelTab
           items={financialItems}
           lines={financialLines}
+          referenceNumber={projectRow.reference_number}
+          moneybirdCosts={moneybirdCosts}
+          moneybirdCostsError={moneybirdCostsError}
           btwPercentage={financialBtwPercentage}
           akkoordDate={dates.akkoord.date}
           afrondingDate={dates.afronding.date}
@@ -525,6 +552,8 @@ export default async function ProjectDetailPage({
         <KeuzemoduleTab projectId={id} customerId={(project as Project).customer_id} actief={!!(project as Project).keuzemodule_actief} />
       ) : tab === 'notities' ? (
         <NotesPanel projectId={id} />
+      ) : tab === 'facturen' ? (
+        <FacturenTab referenceNumber={projectRow.reference_number} invoices={salesInvoices} error={salesInvoicesError} />
       ) : tab === 'documenten' ? (
         <DocumentenTab
           projectId={id}

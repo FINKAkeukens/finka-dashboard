@@ -371,6 +371,8 @@ export interface ProjectFinancialLine {
   betaald: boolean
   // Betaaldatum: gezet bij aanvinken, gewist bij uitvinken (migratie-sectie 115).
   datum: string | null
+  // Gekoppelde inkoopfactuur/bonnetje in Moneybird (migratie-sectie 116).
+  moneybird_document_id?: string | null
   created_at: string
   updated_at: string
 }

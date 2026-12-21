@@ -1,12 +1,14 @@
 'use client'
 
 import { Fragment, useState } from 'react'
-import { ChevronRight, Plus, Trash2 } from 'lucide-react'
+import { ChevronRight, ExternalLink, Plus, Trash2 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { Checkbox } from '@/components/ui/checkbox'
 import { NumberInput } from '@/components/ui/number-input'
 import { formatPrice } from '@/lib/appliance-utils'
 import { CostCategoryKey, ProjectFinancialItem, ProjectFinancialLine } from '@/lib/types'
+import type { MoneybirdCostDocument } from '@/lib/moneybird'
+import MoneybirdRefreshButton from './MoneybirdRefreshButton'
 import { format } from 'date-fns'
 import { nl } from 'date-fns/locale'
 
@@ -226,12 +228,19 @@ export function buildProjectPnl(
 export default function FinancieelTab({
   items: initialItems,
   lines: initialLines,
+  referenceNumber,
+  moneybirdCosts,
+  moneybirdCostsError,
   btwPercentage,
   akkoordDate,
   afrondingDate,
 }: {
   items: ProjectFinancialItem[]
   lines: ProjectFinancialLine[]
+  referenceNumber: string
+  // null = Moneybird niet gekoppeld (dan geen blok "Kosten uit Moneybird").
+  moneybirdCosts: MoneybirdCostDocument[] | null
+  moneybirdCostsError: string | null
   btwPercentage: number
   // Begin en eind van de PNL per project onderaan — komen uit de projecttijdlijn
   // (akkoord uit de offerte, afronding uit de mijlpaal Oplevering of de
@@ -290,6 +299,33 @@ export default function FinancieelTab({
     setLines(nextLines)
     setOpen((prev) => new Set(prev).add(item.id))
     await syncItem(item, nextLines)
+  }
+
+  // Inkoopfactuur/bonnetje uit Moneybird als betaling(en): bedrag excl. btw,
+  // eventueel verdeeld over meerdere onderdelen (bijv. apparatuur en
+  // accessoires op één factuur). Betaald (met betaaldatum) als Moneybird 'm al
+  // betaald heeft.
+  async function addMoneybirdLines(doc: MoneybirdCostDocument, parts: { item: ProjectFinancialItem; amount: number }[]) {
+    setError('')
+    const omschrijving = [doc.supplier, doc.reference].filter(Boolean).join(' · ') || 'Moneybird'
+    const { data, error: insError } = await supabase
+      .from('finka_project_financial_lines')
+      .insert(
+        parts.map(({ item, amount }) => ({
+          financial_id: item.id,
+          project_id: item.project_id,
+          omschrijving,
+          bedrag: round2(amount),
+          betaald: doc.paid,
+          datum: doc.paid ? doc.paidAt ?? vandaagISO() : null,
+          moneybird_document_id: doc.id,
+        }))
+      )
+      .select()
+    if (insError) return setError(insError.message)
+    const nextLines = [...lines, ...((data ?? []) as ProjectFinancialLine[])]
+    setLines(nextLines)
+    for (const item of new Set(parts.map((p) => p.item))) await syncItem(item, nextLines)
   }
 
   async function updateLine(
@@ -570,6 +606,17 @@ export default function FinancieelTab({
         </table>
       </div>
 
+      {(moneybirdCosts || moneybirdCostsError) && (
+        <MoneybirdCosts
+          referenceNumber={referenceNumber}
+          docs={moneybirdCosts ?? []}
+          error={moneybirdCostsError}
+          items={GROUPS.flatMap((g) => g.categories.map((c) => itemFor(c)).filter((i): i is ProjectFinancialItem => !!i))}
+          lines={lines}
+          onAdd={addMoneybirdLines}
+        />
+      )}
+
       {/* PNL per project: dezelfde omzet/kosten als hierboven, maar uitgesplitst
          over de maanden dat het project loopt. */}
       {pnlMaanden.length > 0 && (
@@ -619,5 +666,200 @@ export default function FinancieelTab({
         </p>
       )}
     </div>
+  )
+}
+
+// Inkoopfacturen en bonnetjes uit Moneybird waarin het projectnummer staat
+// (notitie of regelomschrijving): per document kiezen bij welk onderdeel het
+// hoort, of het verdelen (bijv. accessoires apart van apparatuur) — de rest
+// gaat naar het hoofdonderdeel.
+function MoneybirdCosts({
+  referenceNumber,
+  docs,
+  error,
+  items,
+  lines,
+  onAdd,
+}: {
+  referenceNumber: string
+  docs: MoneybirdCostDocument[]
+  error: string | null
+  items: ProjectFinancialItem[]
+  lines: ProjectFinancialLine[]
+  onAdd: (doc: MoneybirdCostDocument, parts: { item: ProjectFinancialItem; amount: number }[]) => Promise<void>
+}) {
+  return (
+    <div className="bg-white rounded-xl border border-[#DDD8D2]">
+      <div className="px-3 pt-4 pb-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-medium text-[#1C1B19]">Kosten uit Moneybird</h3>
+          <MoneybirdRefreshButton />
+        </div>
+        <p className="text-xs text-[#6B6560] mt-0.5">
+          Inkoopfacturen en bonnetjes met <span className="font-medium text-[#1C1B19]">{referenceNumber}</span> in een notitie of
+          regelomschrijving. Kies het onderdeel en voeg ze toe als betaling (bedrag excl. btw); staan er meerdere soorten op één
+          factuur, gebruik dan &quot;Verdelen&quot;.
+        </p>
+      </div>
+      {error ? (
+        <p className="mx-3 mb-3 text-sm text-red-600 bg-red-50 border border-red-100 rounded-lg px-3 py-2.5">{error}</p>
+      ) : !docs.length ? (
+        <p className="px-3 pb-4 text-sm text-[#9A948D]">
+          Nog niets gevonden. Zet in Moneybird {referenceNumber} in een notitie of in de omschrijving van een regel van de inkoopfactuur.
+        </p>
+      ) : (
+        <ul className="divide-y divide-[#EFEBE6] border-t border-[#EFEBE6]">
+          {docs.map((doc) => (
+            <MoneybirdCostRow key={doc.id} doc={doc} items={items} linked={lines.filter((l) => l.moneybird_document_id === doc.id)} onAdd={onAdd} />
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function MoneybirdCostRow({
+  doc,
+  items,
+  linked,
+  onAdd,
+}: {
+  doc: MoneybirdCostDocument
+  items: ProjectFinancialItem[]
+  linked: ProjectFinancialLine[]
+  onAdd: (doc: MoneybirdCostDocument, parts: { item: ProjectFinancialItem; amount: number }[]) => Promise<void>
+}) {
+  const [mainId, setMainId] = useState('')
+  // Extra delen bij "Verdelen"; het hoofdonderdeel krijgt wat overblijft.
+  const [extra, setExtra] = useState<{ itemId: string; amount: number }[] | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const itemById = (id: string) => items.find((i) => i.id === id)
+  const rest = round2(doc.amountExcl - (extra ?? []).reduce((t, p) => t + (p.amount || 0), 0))
+  const extraValid = (extra ?? []).every((p) => p.itemId && p.amount > 0)
+  const canAdd = !!mainId && extraValid && rest >= 0 && !busy
+
+  async function add() {
+    const main = itemById(mainId)
+    if (!main) return
+    const parts = [
+      ...(extra ?? []).map((p) => ({ item: itemById(p.itemId)!, amount: p.amount })),
+      ...(rest > 0 || !extra?.length ? [{ item: main, amount: rest }] : []),
+    ]
+    setBusy(true)
+    await onAdd(doc, parts)
+    setBusy(false)
+    setExtra(null)
+  }
+
+  const categorySelect = (value: string, onChange: (id: string) => void, placeholder: string) => (
+    <select
+      aria-label="Onderdeel"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-44 h-8 px-2 text-xs bg-white border border-[#DDD8D2] rounded focus:outline-none focus:border-[#1C1B19]"
+    >
+      <option value="">{placeholder}</option>
+      {items.map((i) => (
+        <option key={i.id} value={i.id}>
+          {CATEGORY_LABELS[i.category]}
+        </option>
+      ))}
+    </select>
+  )
+
+  return (
+    <li className="px-3 py-2.5 text-sm space-y-2">
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+        <div className="flex-1 min-w-[220px]">
+          <p className="text-[#1C1B19]">
+            {doc.supplier || 'Onbekende leverancier'}
+            <span className="text-[#9A948D]">
+              {' · '}
+              {doc.kind}
+              {doc.reference && ` ${doc.reference}`}
+            </span>
+          </p>
+          {doc.description && <p className="text-[11px] text-[#6B6560]">{doc.description}</p>}
+          <p className="text-[11px] text-[#9A948D]">
+            {doc.date ? new Date(doc.date).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}
+            {' · '}
+            {doc.paid ? 'betaald' : 'nog niet betaald'}
+          </p>
+        </div>
+        <span className="w-28 text-right text-[#1C1B19]">{formatPrice(doc.amountExcl)}</span>
+        {linked.length > 0 ? (
+          <span className="w-72 text-xs text-[#6B6560]">
+            Toegevoegd bij{' '}
+            {linked
+              .map((l) => {
+                const item = items.find((i) => i.id === l.financial_id)
+                return `${item ? CATEGORY_LABELS[item.category] : 'een onderdeel'}${linked.length > 1 ? ` (${formatPrice(Number(l.bedrag))})` : ''}`
+              })
+              .join(', ')}
+          </span>
+        ) : (
+          <span className="w-72 flex items-center gap-2">
+            {categorySelect(mainId, setMainId, extra ? 'Rest naar…' : 'Kies onderdeel')}
+            {!extra && (
+              <button
+                type="button"
+                onClick={() => setExtra([{ itemId: '', amount: 0 }])}
+                className="h-8 px-2 text-xs rounded border border-[#DDD8D2] text-[#6B6560] hover:text-[#1C1B19]"
+              >
+                Verdelen
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!canAdd}
+              onClick={add}
+              className="h-8 px-3 text-xs rounded bg-[#1C1B19] text-white disabled:opacity-40"
+            >
+              {busy ? 'Bezig...' : 'Toevoegen'}
+            </button>
+          </span>
+        )}
+        <a href={doc.url} target="_blank" rel="noreferrer" title="Openen in Moneybird" className="pt-1 text-[#9A948D] hover:text-[#1C1B19]">
+          <ExternalLink size={14} />
+        </a>
+      </div>
+
+      {extra && !linked.length && (
+        <div className="ml-4 rounded-lg bg-[#FBFAF8] border border-[#EFEBE6] p-2.5 space-y-1.5 max-w-xl">
+          {extra.map((p, idx) => (
+            <div key={idx} className="flex items-center gap-2">
+              {categorySelect(p.itemId, (id) => setExtra(extra.map((x, i) => (i === idx ? { ...x, itemId: id } : x))), 'Kies onderdeel')}
+              <div className="flex items-center gap-1 h-8 w-32 px-2 bg-white border border-[#DDD8D2] rounded focus-within:border-[#1C1B19]">
+                <span className="text-xs text-[#9A948D]">€</span>
+                <NumberInput
+                  value={p.amount}
+                  onChange={(v) => setExtra(extra.map((x, i) => (i === idx ? { ...x, amount: v } : x)))}
+                  aria-label="Bedrag"
+                  className="h-auto w-full min-w-0 rounded-none border-0 bg-transparent p-0 text-xs text-right ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0"
+                />
+              </div>
+              <button type="button" onClick={() => setExtra(extra.length > 1 ? extra.filter((_, i) => i !== idx) : null)} title="Deel weghalen">
+                <Trash2 size={13} className="text-[#9A948D] hover:text-red-600" />
+              </button>
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setExtra([...extra, { itemId: '', amount: 0 }])}
+              className="inline-flex items-center gap-1 text-[#6B6560] hover:text-[#1C1B19]"
+            >
+              <Plus size={12} /> nog een onderdeel
+            </button>
+            <span className={`ml-auto ${rest < 0 ? 'text-red-600' : 'text-[#6B6560]'}`}>
+              Rest {mainId ? `naar ${CATEGORY_LABELS[itemById(mainId)!.category]}` : '(kies hierboven het onderdeel)'}:{' '}
+              <span className="font-semibold">{formatPrice(rest)}</span>
+              {rest < 0 && ' — meer dan het factuurbedrag'}
+            </span>
+          </div>
+        </div>
+      )}
+    </li>
   )
 }

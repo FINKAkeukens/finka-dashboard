@@ -3099,3 +3099,8 @@ ALTER TABLE finka_project_financial_lines ADD COLUMN IF NOT EXISTS betaald BOOLE
 -- De datums die bij het aanmaken automatisch op "vandaag" zijn gezet, zijn
 -- geen betaaldatums: leegmaken zolang de betaling niet is aangevinkt.
 UPDATE finka_project_financial_lines SET datum = NULL WHERE betaald = false;
+
+-- 116. Betaling gekoppeld aan een inkoopfactuur of bonnetje in Moneybird
+-- (tabblad Financieel → Kosten uit Moneybird), zodat hetzelfde document niet
+-- twee keer wordt toegevoegd.
+ALTER TABLE finka_project_financial_lines ADD COLUMN IF NOT EXISTS moneybird_document_id TEXT;
