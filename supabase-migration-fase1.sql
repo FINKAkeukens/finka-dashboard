@@ -3104,3 +3104,30 @@ UPDATE finka_project_financial_lines SET datum = NULL WHERE betaald = false;
 -- (tabblad Financieel → Kosten uit Moneybird), zodat hetzelfde document niet
 -- twee keer wordt toegevoegd.
 ALTER TABLE finka_project_financial_lines ADD COLUMN IF NOT EXISTS moneybird_document_id TEXT;
+
+-- 117. Standaardonderdeel per leverancier (Moneybird-contact) bij "Kosten uit
+-- Moneybird" in het Financieel-tabblad: staat bij het toevoegen alvast
+-- gekozen, per factuur aan te passen.
+CREATE TABLE IF NOT EXISTS finka_supplier_cost_categories (
+  moneybird_contact_id TEXT PRIMARY KEY,
+  supplier_name TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE finka_supplier_cost_categories ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Staff only" ON finka_supplier_cost_categories;
+CREATE POLICY "Staff only" ON finka_supplier_cost_categories FOR ALL TO authenticated USING (is_staff()) WITH CHECK (is_staff());
+GRANT ALL ON TABLE finka_supplier_cost_categories TO authenticated, service_role;
+-- Keukenleveranciers: altijd keukenkastjes.
+INSERT INTO finka_supplier_cost_categories (moneybird_contact_id, supplier_name, category) VALUES
+  ('499047407487550907', 'Sachsenküchen H.-J. Ebert GmbH', 'keukenkastjes'),
+  ('492748032934151362', 'Artego Küchen GmbH & Ko.KG', 'keukenkastjes')
+ON CONFLICT (moneybird_contact_id) DO NOTHING;
+
+-- 118. Standaard kostenonderdeel per leverancier staat voortaan bij de
+-- leverancier zelf (Leveranciers → kolom "Standaard kostenonderdeel"), niet
+-- meer in een losse tabel (117). De Moneybird-leverancier wordt op naam
+-- gekoppeld (zie supplierForMoneybirdName in src/lib/moneybird.ts).
+ALTER TABLE finka_suppliers ADD COLUMN IF NOT EXISTS default_cost_category TEXT;
+UPDATE finka_suppliers SET default_cost_category = 'keukenkastjes' WHERE name IN ('Sachsen', 'Artego') AND default_cost_category IS NULL;
+DROP TABLE IF EXISTS finka_supplier_cost_categories;

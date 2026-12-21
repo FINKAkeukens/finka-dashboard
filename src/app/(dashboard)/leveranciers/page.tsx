@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import Link from 'next/link'
 import { Plus, Search } from 'lucide-react'
 import { Supplier } from '@/lib/types'
+import SupplierCostCategorySelect from './SupplierCostCategorySelect'
 
 export default async function LeveranciersPage({
   searchParams,
@@ -69,6 +70,9 @@ export default async function LeveranciersPage({
                 <th className="text-left px-5 py-3 text-xs font-medium text-[#6B6560]">Naam</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-[#6B6560]">E-mail</th>
                 <th className="text-left px-5 py-3 text-xs font-medium text-[#6B6560]">Telefoon</th>
+                <th className="text-left px-5 py-3 text-xs font-medium text-[#6B6560]" title="Onderdeel waarbij een inkoopfactuur uit Moneybird in Financieel standaard klaarstaat">
+                  Standaard kostenonderdeel
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#DDD8D2]">
@@ -81,6 +85,9 @@ export default async function LeveranciersPage({
                   </td>
                   <td className="px-5 py-3.5 text-[#6B6560]">{s.email || '—'}</td>
                   <td className="px-5 py-3.5 text-[#6B6560]">{s.phone || '—'}</td>
+                  <td className="px-5 py-2">
+                    <SupplierCostCategorySelect supplierId={s.id} value={s.default_cost_category ?? null} />
+                  </td>
                 </tr>
               ))}
             </tbody>

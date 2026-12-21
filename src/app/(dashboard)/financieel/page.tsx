@@ -5,6 +5,7 @@ import { format } from 'date-fns'
 import { nl } from 'date-fns/locale'
 import PnlView, { ProjectFigures, Totals, YearData } from './PnlView'
 import { isCancelled } from '@/lib/project-dates'
+import { moneybirdConfigured, normalizeProjectNumber, purchaseDocumentIdsByProject } from '@/lib/moneybird'
 
 // Eén geaccordeerde offerte, met net genoeg projectgegevens om 'm in de
 // tabel te tonen — geen volledig Quote-type nodig voor deze pagina.
@@ -95,6 +96,27 @@ export default async function FinancieelPage() {
     betaaldByProject.set(f.project_id, { betaald: b.betaald + (f.betaald ? 1 : 0), totaal: b.totaal + 1 })
   }
 
+  // Inkoopfacturen/bonnetjes uit Moneybird met het projectnummer erin die nog
+  // niet in het Financieel-tabblad van dat project zijn toegevoegd.
+  const moneybirdByProject = new Map<string, { open: number; totaal: number }>()
+  let moneybirdAvailable = false
+  if (moneybirdConfigured()) {
+    try {
+      const [docsByProject, { data: linkedData }] = await Promise.all([
+        purchaseDocumentIdsByProject(),
+        supabase.from('finka_project_financial_lines').select('project_id, moneybird_document_id').not('moneybird_document_id', 'is', null),
+      ])
+      const linked = new Set(((linkedData ?? []) as { project_id: string; moneybird_document_id: string }[]).map((l) => `${l.project_id}:${l.moneybird_document_id}`))
+      for (const r of rows) {
+        const ids = r.project ? docsByProject.get(normalizeProjectNumber(r.project.reference_number)) ?? [] : []
+        moneybirdByProject.set(r.project_id, { open: ids.filter((id) => !linked.has(`${r.project_id}:${id}`)).length, totaal: ids.length })
+      }
+      moneybirdAvailable = true
+    } catch {
+      // Moneybird niet bereikbaar: kolom toont dan "—".
+    }
+  }
+
   const projects: ProjectFigures[] = rows
     .map((r) => {
       const omzetInclBtw = r.customer_price ?? r.total_price ?? 0
@@ -122,6 +144,7 @@ export default async function FinancieelPage() {
         werkelijkeKosten,
         margeWerkelijk: omzetExclBtw - werkelijkeKosten,
         betaald: betaaldByProject.get(r.project_id) ?? null,
+        moneybird: moneybirdAvailable ? moneybirdByProject.get(r.project_id) ?? { open: 0, totaal: 0 } : null,
       }
     })
     .sort((a, b) => (a.dateLabel < b.dateLabel ? 1 : -1))

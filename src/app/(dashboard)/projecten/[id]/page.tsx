@@ -21,14 +21,14 @@ import FinancieelTab from './FinancieelTab'
 import AansluitschemaTab from './AansluitschemaTab'
 import MontageTab, { type MontageWallSuggestion } from './MontageTab'
 import FacturenTab from './FacturenTab'
-import { MoneybirdCostDocument, MoneybirdSalesInvoice, moneybirdConfigured, purchaseDocumentsForProject, salesInvoicesForProject, toCostDocument } from '@/lib/moneybird'
+import { MoneybirdCostDocument, MoneybirdSalesInvoice, moneybirdConfigured, purchaseDocumentsForProject, salesInvoicesForProject, supplierForMoneybirdName, toCostDocument } from '@/lib/moneybird'
 import { wallLetter } from '@/lib/montage'
 import NotesPanel from './NotesPanel'
 import ProjectNotesButton from './ProjectNotesButton'
 import PortalActivityPanel from './PortalActivityPanel'
 import KeuzemoduleTab from './keuzemodule/KeuzemoduleTab'
 import { ProjectTimeSummary } from '@/components/ProjectTimer'
-import { Appliance, Assignee, ChecklistCategoryItem, ChecklistItem, ChecklistTemplateItem, ConfiguratorOption, ConfiguratorScenario, ConnectionItem, ConnectionSchema, DefaultTexts, EurolineRates, Project, ProjectFinancialItem, ProjectFinancialLine, ProjectMilestone, ProjectStatus, QuestionnaireCategoryItem, QuestionnaireResponse, QuestionnaireTemplateQuestion, Quote, QuoteDownloadMeta, QUOTE_DOWNLOAD_META_COLUMNS, QuoteItem, QuoteTextSnippet, WerkbladRates, PortalActivity, ProjectDocument, MaatformulierItem, MaatformulierSignoff, CustomerType, StandardDocument, ProjectKeuze, MontageWall, MontageNote } from '@/lib/types'
+import { Appliance, Assignee, ChecklistCategoryItem, ChecklistItem, ChecklistTemplateItem, ConfiguratorOption, ConfiguratorScenario, ConnectionItem, ConnectionSchema, DefaultTexts, EurolineRates, Project, ProjectFinancialItem, ProjectFinancialLine, CostCategoryKey, ProjectMilestone, ProjectStatus, QuestionnaireCategoryItem, QuestionnaireResponse, QuestionnaireTemplateQuestion, Quote, QuoteDownloadMeta, QUOTE_DOWNLOAD_META_COLUMNS, QuoteItem, QuoteTextSnippet, WerkbladRates, PortalActivity, ProjectDocument, MaatformulierItem, MaatformulierSignoff, CustomerType, StandardDocument, ProjectKeuze, MontageWall, MontageNote } from '@/lib/types'
 import { leadTimeDays, RETIRED_MILESTONE_KEY } from '@/lib/planning'
 import { formatProjectDate, isOnHold, onHoldDays, projectDates, projectPhaseRows } from '@/lib/project-dates'
 import { DEFAULT_TEXTS } from '@/lib/default-texts'
@@ -188,6 +188,7 @@ export default async function ProjectDetailPage({
   let financialLines: ProjectFinancialLine[] = []
   let moneybirdCosts: MoneybirdCostDocument[] | null = null
   let moneybirdCostsError: string | null = null
+  const supplierCategories: Record<string, CostCategoryKey> = {}
   let financialBtwPercentage = 21
   if (tab === 'financieel') {
     const [{ data: financialsData }, { data: linesData }, { data: latestQuote }] = await Promise.all([
@@ -206,7 +207,34 @@ export default async function ProjectDetailPage({
     financialLines = (linesData ?? []) as ProjectFinancialLine[]
     if (moneybirdConfigured()) {
       try {
-        moneybirdCosts = (await purchaseDocumentsForProject(projectRow.reference_number)).map(toCostDocument)
+        const docs = await purchaseDocumentsForProject(projectRow.reference_number)
+        // Wat er van deze documenten al bij andere projecten is toegevoegd
+        // (een factuur kan voor meerdere projecten zijn).
+        const { data: otherLines } = docs.length
+          ? await supabase
+              .from('finka_project_financial_lines')
+              .select('moneybird_document_id, bedrag, project:finka_projects(reference_number)')
+              .in('moneybird_document_id', docs.map((d) => d.id))
+              .neq('project_id', id)
+          : { data: [] }
+        const elsewhere = new Map<string, { project: string; amount: number }[]>()
+        for (const l of (otherLines ?? []) as unknown as { moneybird_document_id: string; bedrag: number; project: { reference_number: string } | null }[]) {
+          const list = elsewhere.get(l.moneybird_document_id) ?? []
+          const project = l.project?.reference_number ?? 'ander project'
+          const entry = list.find((e) => e.project === project)
+          if (entry) entry.amount += Number(l.bedrag)
+          else list.push({ project, amount: Number(l.bedrag) })
+          elsewhere.set(l.moneybird_document_id, list)
+        }
+        moneybirdCosts = docs.map((d) => toCostDocument(d, projectRow.reference_number, elsewhere.get(d.id)))
+        // Standaard kostenonderdeel van de leverancier (Leveranciers), op naam
+        // gekoppeld aan de Moneybird-leverancier.
+        const { data: supplierRows } = await supabase.from('finka_suppliers').select('name, default_cost_category').not('default_cost_category', 'is', null)
+        const withDefault = (supplierRows ?? []) as { name: string; default_cost_category: CostCategoryKey }[]
+        for (const doc of moneybirdCosts) {
+          const supplier = doc.supplierId && supplierForMoneybirdName(doc.supplier, withDefault)
+          if (supplier) supplierCategories[doc.supplierId!] = supplier.default_cost_category
+        }
       } catch (err) {
         moneybirdCostsError = err instanceof Error ? err.message : 'Moneybird kon niet worden bereikt.'
       }
@@ -487,6 +515,7 @@ export default async function ProjectDetailPage({
           referenceNumber={projectRow.reference_number}
           moneybirdCosts={moneybirdCosts}
           moneybirdCostsError={moneybirdCostsError}
+          supplierCategories={supplierCategories}
           btwPercentage={financialBtwPercentage}
           akkoordDate={dates.akkoord.date}
           afrondingDate={dates.afronding.date}

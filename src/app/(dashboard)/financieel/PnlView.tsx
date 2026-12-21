@@ -11,6 +11,9 @@ export interface ProjectFigures {
   // Onderdelen op het Financieel-tabblad die op "Betaald" staan; null =
   // project zonder onderdelen daar.
   betaald: { betaald: number; totaal: number } | null
+  // Inkoopdocumenten uit Moneybird met dit projectnummer: hoeveel nog niet
+  // toegevoegd in het Financieel-tabblad; null = Moneybird niet beschikbaar.
+  moneybird: { open: number; totaal: number } | null
   quoteId: string
   projectId: string
   reference: string
@@ -154,7 +157,7 @@ export default function PnlView({
                         kolommen in elke maand precies onder elkaar staan; de
                         projectkolom (met de klant eronder) krijgt de rest. */}
                     <div className="overflow-x-auto">
-                    <table className="w-full table-fixed text-sm min-w-[720px]">
+                    <table className="w-full table-fixed text-sm min-w-[870px]">
                       <colgroup>
                         <col />
                         <col className="w-[96px]" />
@@ -162,6 +165,7 @@ export default function PnlView({
                         <col className="w-[124px]" />
                         <col className="w-[124px]" />
                         <col className="w-[132px]" />
+                        <col className="w-[150px]" />
                       </colgroup>
                       <thead>
                         <tr className="border-b border-[#DDD8D2]">
@@ -170,7 +174,13 @@ export default function PnlView({
                           <th className="text-right px-3 py-2 text-xs font-medium text-[#6B6560]">Omzet (excl. btw)</th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-[#6B6560]">Marge begroot</th>
                           <th className="text-right px-3 py-2 text-xs font-medium text-[#6B6560]">Marge werkelijk</th>
-                          <th className="text-left pl-3 pr-5 py-2 text-xs font-medium text-[#6B6560]">Betaald</th>
+                          <th className="text-left px-3 py-2 text-xs font-medium text-[#6B6560]">Betaald</th>
+                          <th
+                            className="text-left pl-3 pr-5 py-2 text-xs font-medium text-[#6B6560]"
+                            title="Inkoopfacturen en bonnetjes uit Moneybird met dit projectnummer die nog niet in het Financieel-tabblad zijn toegevoegd"
+                          >
+                            Moneybird
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#DDD8D2]">
@@ -187,8 +197,11 @@ export default function PnlView({
                             <td className="px-3 py-2.5 text-right text-[#1C1B19] whitespace-nowrap">{formatPrice(p.omzetExclBtw)}</td>
                             <td className="px-3 py-2.5 text-right text-[#6B6560] whitespace-nowrap">{formatPrice(p.margeExclBtw)}</td>
                             <td className="px-3 py-2.5 text-right font-medium text-[#1C1B19] whitespace-nowrap">{formatPrice(p.margeWerkelijk)}</td>
-                            <td className="pl-3 pr-5 py-2.5">
+                            <td className="px-3 py-2.5">
                               <BetaaldStatus projectId={p.projectId} betaald={p.betaald} />
+                            </td>
+                            <td className="pl-3 pr-5 py-2.5">
+                              <MoneybirdStatus projectId={p.projectId} moneybird={p.moneybird} />
                             </td>
                           </tr>
                         ))}
@@ -262,6 +275,23 @@ function Row({ label, value, muted, bold, border, accent }: { label: string; val
       <span className={bold ? 'font-medium text-[#1C1B19]' : 'text-[#6B6560]'}>{label}</span>
       <span className={`tabular-nums ${bold ? 'font-semibold' : ''} ${accent ? 'text-[#8A6A2E] text-base' : muted ? 'text-[#6B6560]' : 'text-[#1C1B19]'}`}>{value}</span>
     </div>
+  )
+}
+
+// Inkoopfacturen/bonnetjes uit Moneybird voor dit project die nog niet zijn
+// toegevoegd; klikt door naar het Financieel-tabblad.
+function MoneybirdStatus({ projectId, moneybird }: { projectId: string; moneybird: ProjectFigures['moneybird'] }) {
+  if (!moneybird || moneybird.totaal === 0) return <span className="text-xs text-[#9A948D]">—</span>
+  return (
+    <Link
+      href={`/projecten/${projectId}?tab=financieel`}
+      title={`${moneybird.totaal - moneybird.open} van ${moneybird.totaal} facturen uit Moneybird toegevoegd`}
+      className={`inline-flex items-center gap-1.5 text-xs font-medium rounded-full px-2.5 py-1 whitespace-nowrap hover:underline ${
+        moneybird.open === 0 ? 'bg-green-50 text-green-700' : 'bg-amber-50 text-amber-700'
+      }`}
+    >
+      {moneybird.open === 0 ? <><Check size={13} /> Toegewezen</> : <>{moneybird.open} niet toegewezen</>}
+    </Link>
   )
 }
 

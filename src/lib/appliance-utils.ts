@@ -76,9 +76,11 @@ export const CATEGORY_COLORS: Record<string, string> = {
   premium: 'bg-amber-50 text-amber-700 border-amber-200',
 }
 
+// Altijd precies 2 cijfers achter de komma (zonder maximum toonde de browser
+// er tot 3, bv. bij een berekende marge).
 export function formatPrice(price: number | null | undefined) {
   if (price == null) return '—'
-  return `€${price.toLocaleString('nl-NL', { minimumFractionDigits: 0 })}`
+  return `€${price.toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
 // Kernspec-regel: de handmatige regel uit de bibliotheek als die is

@@ -37,7 +37,14 @@ export interface MoneybirdPurchaseDocument {
   paid_at: string | null
   total_price_incl_tax: string
   total_price_excl_tax: string
-  contact: { company_name: string | null; firstname: string | null; lastname: string | null } | null
+  contact_id: string | null
+  contact: {
+    company_name: string | null
+    firstname: string | null
+    lastname: string | null
+    email?: string | null
+    phone?: string | null
+  } | null
   notes: { note: string | null }[]
   details: { description: string | null }[]
 }
@@ -96,44 +103,75 @@ export async function salesInvoicesForProject(referenceNumber: string): Promise<
     .sort((a, b) => (b.invoice_date ?? '').localeCompare(a.invoice_date ?? ''))
 }
 
-// Inkoopfacturen en bonnetjes waarin het projectnummer staat: in een notitie
-// bij het document of in de omschrijving van een regel.
-export async function purchaseDocumentsForProject(referenceNumber: string): Promise<MoneybirdPurchaseDocument[]> {
-  const target = normalizeProjectNumber(referenceNumber)
+async function allPurchaseDocuments(): Promise<MoneybirdPurchaseDocument[]> {
   const filter = `state:all,${periodFilter()}`
   const [invoices, receipts] = await Promise.all([
     listAll<Omit<MoneybirdPurchaseDocument, 'kind'>>('documents/purchase_invoices', filter),
     listAll<Omit<MoneybirdPurchaseDocument, 'kind'>>('documents/receipts', filter),
   ])
-  const mentions = (doc: Omit<MoneybirdPurchaseDocument, 'kind'>) =>
-    [...(doc.notes ?? []).map((n) => n.note), ...(doc.details ?? []).map((d) => d.description)].some((text) =>
-      projectNumbers(text, true).includes(target)
-    )
   return [
-    ...invoices.filter(mentions).map((d) => ({ ...d, kind: 'inkoopfactuur' as const })),
-    ...receipts.filter(mentions).map((d) => ({ ...d, kind: 'bonnetje' as const })),
-  ].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''))
+    ...invoices.map((d) => ({ ...d, kind: 'inkoopfactuur' as const })),
+    ...receipts.map((d) => ({ ...d, kind: 'bonnetje' as const })),
+  ]
+}
+
+// Inkoopfacturen en bonnetjes waarin het projectnummer staat: in een notitie
+// bij het document of in de omschrijving van een regel.
+export async function purchaseDocumentsForProject(referenceNumber: string): Promise<MoneybirdPurchaseDocument[]> {
+  const target = normalizeProjectNumber(referenceNumber)
+  return (await allPurchaseDocuments())
+    .filter((doc) => mentionedProjects(doc).includes(target))
+    .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''))
+}
+
+// Projectnummer → ID's van de inkoopdocumenten waarin het staat (voor het
+// overzicht op /financieel).
+export async function purchaseDocumentIdsByProject(): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>()
+  for (const doc of await allPurchaseDocuments()) {
+    for (const project of mentionedProjects(doc)) map.set(project, [...(map.get(project) ?? []), doc.id])
+  }
+  return map
 }
 
 // Wat het Financieel-tabblad (client) van een inkoopdocument nodig heeft.
 export interface MoneybirdCostDocument {
   id: string
   kind: MoneybirdPurchaseDocument['kind']
+  supplierId: string | null
   supplier: string
   reference: string | null
   // Omschrijving(en) van de factuurregels, om te zien wat erop staat.
   description: string
   date: string | null
   amountExcl: number
+  // Andere projectnummers die in het document staan (factuur voor meerdere
+  // projecten), en wat daar al van is toegevoegd.
+  otherProjects: string[]
+  elsewhere: { project: string; amount: number }[]
   paid: boolean
   paidAt: string | null
   url: string
 }
 
-export function toCostDocument(doc: MoneybirdPurchaseDocument): MoneybirdCostDocument {
+// Alle projectnummers (met FP-) in de notities en regelomschrijvingen.
+function mentionedProjects(doc: Pick<MoneybirdPurchaseDocument, 'notes' | 'details'>) {
+  const texts = [...(doc.notes ?? []).map((n) => n.note), ...(doc.details ?? []).map((d) => d.description)]
+  return [...new Set(texts.flatMap((t) => projectNumbers(t, true)))]
+}
+
+export function toCostDocument(
+  doc: MoneybirdPurchaseDocument,
+  referenceNumber: string,
+  elsewhere: { project: string; amount: number }[] = []
+): MoneybirdCostDocument {
+  const self = normalizeProjectNumber(referenceNumber)
   return {
+    otherProjects: mentionedProjects(doc).filter((p) => p !== self),
+    elsewhere,
     id: doc.id,
     kind: doc.kind,
+    supplierId: doc.contact_id,
     supplier: contactName(doc.contact),
     reference: doc.reference,
     description: (doc.details ?? []).map((d) => d.description).filter(Boolean).join(' · '),
@@ -143,6 +181,49 @@ export function toCostDocument(doc: MoneybirdPurchaseDocument): MoneybirdCostDoc
     paidAt: doc.paid_at ? doc.paid_at.slice(0, 10) : null,
     url: moneybirdUrl(`documents/${doc.id}`),
   }
+}
+
+// Leveranciers = de contacten van inkoopfacturen en bonnetjes (zo staan er
+// geen klanten tussen), op naam gesorteerd — voor "Nieuwe leverancier".
+export interface MoneybirdSupplier {
+  id: string
+  name: string
+  email: string | null
+  phone: string | null
+}
+
+export async function purchaseSuppliers(): Promise<MoneybirdSupplier[]> {
+  const docs = await allPurchaseDocuments()
+  const byId = new Map<string, MoneybirdSupplier>()
+  for (const d of docs) {
+    if (!d.contact_id || byId.has(d.contact_id)) continue
+    byId.set(d.contact_id, {
+      id: d.contact_id,
+      name: contactName(d.contact) || 'Onbekend',
+      email: d.contact?.email || null,
+      phone: d.contact?.phone || null,
+    })
+  }
+  return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'nl'))
+}
+
+// Koppelt een Moneybird-leverancier op naam aan een leverancier in het
+// dashboard: zonder accenten/hoofdletters/leestekens moet de dashboardnaam in
+// de Moneybird-naam staan ("Cebin" ↔ "Cébin B.V.", "Sachsen" ↔
+// "Sachsenküchen H.-J. Ebert GmbH"). Bij meerdere treffers wint de langste naam.
+const simplify = (name: string) =>
+  name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+
+export function supplierForMoneybirdName<T extends { name: string }>(moneybirdName: string, suppliers: T[]): T | undefined {
+  const target = simplify(moneybirdName)
+  if (!target) return undefined
+  return suppliers
+    .filter((s) => simplify(s.name) && target.includes(simplify(s.name)))
+    .sort((a, b) => simplify(b.name).length - simplify(a.name).length)[0]
 }
 
 export function contactName(contact: MoneybirdSalesInvoice['contact']) {

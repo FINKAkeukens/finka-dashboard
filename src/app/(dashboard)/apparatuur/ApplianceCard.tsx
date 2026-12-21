@@ -1,5 +1,6 @@
 import type { Appliance, ApplianceSpecs } from '@/lib/types'
 import Link from 'next/link'
+import { formatPrice } from '@/lib/appliance-utils'
 
 const categoryBadge: Record<string, string> = {
   budget: 'bg-green-50 text-green-700 border-green-100',
@@ -66,7 +67,7 @@ export default function ApplianceCard({ appliance: a }: { appliance: Appliance }
         <div className="text-right">
           {a.price && (
             <p className="font-semibold text-[#1C1B19] text-sm">
-              €{a.price.toLocaleString('nl-NL', { minimumFractionDigits: 0 })}
+              {formatPrice(a.price)}
             </p>
           )}
           {a.category && (

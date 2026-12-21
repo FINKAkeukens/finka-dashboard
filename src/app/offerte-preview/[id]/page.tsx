@@ -16,7 +16,7 @@ const SPEC_CATEGORIES = [
 ]
 
 function formatPrice(n: number) {
-  return new Intl.NumberFormat('nl-NL').format(n)
+  return new Intl.NumberFormat('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n)
 }
 
 function formatDate(iso: string) {

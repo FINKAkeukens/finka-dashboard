@@ -37,6 +37,9 @@ export interface Supplier {
   email: string | null
   phone: string | null
   notes: string | null
+  // Onderdeel waarbij een inkoopfactuur uit Moneybird standaard klaarstaat
+  // (tabblad Financieel → Kosten uit Moneybird) — migratie-sectie 118.
+  default_cost_category?: CostCategoryKey | null
   created_at: string
 }
 

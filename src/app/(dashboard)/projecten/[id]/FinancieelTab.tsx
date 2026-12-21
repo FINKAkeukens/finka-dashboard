@@ -8,6 +8,7 @@ import { NumberInput } from '@/components/ui/number-input'
 import { formatPrice } from '@/lib/appliance-utils'
 import { CostCategoryKey, ProjectFinancialItem, ProjectFinancialLine } from '@/lib/types'
 import type { MoneybirdCostDocument } from '@/lib/moneybird'
+import { CATEGORY_LABELS, GROUPS } from '@/lib/financial-categories'
 import MoneybirdRefreshButton from './MoneybirdRefreshButton'
 import { format } from 'date-fns'
 import { nl } from 'date-fns/locale'
@@ -25,27 +26,6 @@ function ColHeader({ label, unit, className = '' }: { label: string; unit: strin
       <span className="block text-[10px] font-normal text-[#9A948D] normal-case">{unit}</span>
     </th>
   )
-}
-
-// Zelfde 10 categorieën als de kostprijs-opbouw in Offerte, gegroepeerd in
-// "Inkoop" (materiaal/product) en "Diensten" — zelfde indeling als het
-// financiële sjabloon dat FINKA al gebruikte.
-const GROUPS: { label: string; categories: CostCategoryKey[] }[] = [
-  { label: 'Inkoop', categories: ['keukenkastjes', 'apparatuur', 'werkblad', 'accessoires', 'maatwerk'] },
-  { label: 'Diensten', categories: ['inmeten', 'opslag', 'levering', 'installatie', 'service'] },
-]
-
-const CATEGORY_LABELS: Record<CostCategoryKey, string> = {
-  keukenkastjes: 'Keukenkastjes',
-  apparatuur: 'Apparatuur',
-  werkblad: 'Aanrechtblad',
-  accessoires: 'Accessoires',
-  maatwerk: 'Maatwerk',
-  inmeten: 'Inmeten',
-  opslag: 'Opslag',
-  levering: 'Levering/transport',
-  installatie: 'Installatie/montage',
-  service: 'Service',
 }
 
 // Verschil kosten: hogere werkelijke kosten dan begroot is slecht nieuws (rood).
@@ -231,6 +211,7 @@ export default function FinancieelTab({
   referenceNumber,
   moneybirdCosts,
   moneybirdCostsError,
+  supplierCategories,
   btwPercentage,
   akkoordDate,
   afrondingDate,
@@ -241,6 +222,9 @@ export default function FinancieelTab({
   // null = Moneybird niet gekoppeld (dan geen blok "Kosten uit Moneybird").
   moneybirdCosts: MoneybirdCostDocument[] | null
   moneybirdCostsError: string | null
+  // Standaardonderdeel per leverancier (Moneybird-contact-ID → categorie),
+  // in te stellen op de pagina Leveranciers.
+  supplierCategories: Record<string, CostCategoryKey>
   btwPercentage: number
   // Begin en eind van de PNL per project onderaan — komen uit de projecttijdlijn
   // (akkoord uit de offerte, afronding uit de mijlpaal Oplevering of de
@@ -613,6 +597,7 @@ export default function FinancieelTab({
           error={moneybirdCostsError}
           items={GROUPS.flatMap((g) => g.categories.map((c) => itemFor(c)).filter((i): i is ProjectFinancialItem => !!i))}
           lines={lines}
+          supplierCategories={supplierCategories}
           onAdd={addMoneybirdLines}
         />
       )}
@@ -679,6 +664,7 @@ function MoneybirdCosts({
   error,
   items,
   lines,
+  supplierCategories,
   onAdd,
 }: {
   referenceNumber: string
@@ -686,6 +672,7 @@ function MoneybirdCosts({
   error: string | null
   items: ProjectFinancialItem[]
   lines: ProjectFinancialLine[]
+  supplierCategories: Record<string, CostCategoryKey>
   onAdd: (doc: MoneybirdCostDocument, parts: { item: ProjectFinancialItem; amount: number }[]) => Promise<void>
 }) {
   return (
@@ -710,7 +697,14 @@ function MoneybirdCosts({
       ) : (
         <ul className="divide-y divide-[#EFEBE6] border-t border-[#EFEBE6]">
           {docs.map((doc) => (
-            <MoneybirdCostRow key={doc.id} doc={doc} items={items} linked={lines.filter((l) => l.moneybird_document_id === doc.id)} onAdd={onAdd} />
+            <MoneybirdCostRow
+              key={doc.id}
+              doc={doc}
+              items={items}
+              linked={lines.filter((l) => l.moneybird_document_id === doc.id)}
+              defaultCategory={doc.supplierId ? supplierCategories[doc.supplierId] : undefined}
+              onAdd={onAdd}
+            />
           ))}
         </ul>
       )}
@@ -722,22 +716,30 @@ function MoneybirdCostRow({
   doc,
   items,
   linked,
+  defaultCategory,
   onAdd,
 }: {
   doc: MoneybirdCostDocument
   items: ProjectFinancialItem[]
   linked: ProjectFinancialLine[]
+  defaultCategory: CostCategoryKey | undefined
   onAdd: (doc: MoneybirdCostDocument, parts: { item: ProjectFinancialItem; amount: number }[]) => Promise<void>
 }) {
-  const [mainId, setMainId] = useState('')
+  // Standaardonderdeel van deze leverancier (kolom op de pagina Leveranciers) staat
+  // alvast gekozen; per factuur aan te passen.
+  const [mainId, setMainId] = useState(() => items.find((i) => i.category === defaultCategory)?.id ?? '')
+  // Deel van het document voor dít project — standaard wat nog niet bij andere
+  // projecten is toegevoegd (een factuur kan voor meerdere projecten zijn).
+  const elsewhereTotal = round2(doc.elsewhere.reduce((t, e) => t + e.amount, 0))
+  const [share, setShare] = useState(() => Math.max(0, round2(doc.amountExcl - elsewhereTotal)))
   // Extra delen bij "Verdelen"; het hoofdonderdeel krijgt wat overblijft.
   const [extra, setExtra] = useState<{ itemId: string; amount: number }[] | null>(null)
   const [busy, setBusy] = useState(false)
 
   const itemById = (id: string) => items.find((i) => i.id === id)
-  const rest = round2(doc.amountExcl - (extra ?? []).reduce((t, p) => t + (p.amount || 0), 0))
+  const rest = round2(share - (extra ?? []).reduce((t, p) => t + (p.amount || 0), 0))
   const extraValid = (extra ?? []).every((p) => p.itemId && p.amount > 0)
-  const canAdd = !!mainId && extraValid && rest >= 0 && !busy
+  const canAdd = !!mainId && share > 0 && extraValid && rest >= 0 && !busy
 
   async function add() {
     const main = itemById(mainId)
@@ -786,8 +788,40 @@ function MoneybirdCostRow({
             {' · '}
             {doc.paid ? 'betaald' : 'nog niet betaald'}
           </p>
+          {(doc.otherProjects.length > 0 || doc.elsewhere.length > 0) && (
+            <p className="text-[11px] text-[#8A6A2E]">
+              Ook voor{' '}
+              {[...new Set([...doc.otherProjects, ...doc.elsewhere.map((e) => e.project)])]
+                .map((p) => {
+                  const e = doc.elsewhere.find((x) => x.project === p)
+                  return e ? `${p} (${formatPrice(e.amount)} toegevoegd)` : `${p} (nog niet toegevoegd)`
+                })
+                .join(', ')}
+            </p>
+          )}
         </div>
-        <span className="w-28 text-right text-[#1C1B19]">{formatPrice(doc.amountExcl)}</span>
+        <span className="w-32 text-right">
+          <span className="block text-[#1C1B19]">{formatPrice(doc.amountExcl)}</span>
+          {!linked.length && (
+            <span className="mt-1 flex items-center justify-end gap-1 text-[11px] text-[#6B6560]">
+              voor dit project
+              <span className="flex items-center gap-0.5 h-7 w-24 px-1.5 bg-white border border-[#DDD8D2] rounded focus-within:border-[#1C1B19]">
+                <span className="text-[#9A948D]">€</span>
+                <NumberInput
+                  value={share}
+                  onChange={(v) => setShare(Math.max(0, v))}
+                  aria-label="Bedrag voor dit project"
+                  className="h-auto w-full min-w-0 rounded-none border-0 bg-transparent p-0 text-xs text-right ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0"
+                />
+              </span>
+            </span>
+          )}
+          {linked.length > 0 && Math.abs(linked.reduce((t, l) => t + Number(l.bedrag), 0) - doc.amountExcl) > 0.005 && (
+            <span className="block text-[11px] text-[#6B6560]">
+              hier {formatPrice(linked.reduce((t, l) => t + Number(l.bedrag), 0))}
+            </span>
+          )}
+        </span>
         {linked.length > 0 ? (
           <span className="w-72 text-xs text-[#6B6560]">
             Toegevoegd bij{' '}
@@ -855,7 +889,7 @@ function MoneybirdCostRow({
             <span className={`ml-auto ${rest < 0 ? 'text-red-600' : 'text-[#6B6560]'}`}>
               Rest {mainId ? `naar ${CATEGORY_LABELS[itemById(mainId)!.category]}` : '(kies hierboven het onderdeel)'}:{' '}
               <span className="font-semibold">{formatPrice(rest)}</span>
-              {rest < 0 && ' — meer dan het factuurbedrag'}
+              {rest < 0 && ' — meer dan het bedrag voor dit project'}
             </span>
           </div>
         </div>
