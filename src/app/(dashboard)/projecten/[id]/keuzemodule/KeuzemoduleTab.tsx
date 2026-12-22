@@ -1,6 +1,7 @@
 import { createServiceClient } from '@/lib/supabase/service'
 import { bouwPakket, laadKeuzemodule } from '@/lib/keuzemodule/pakket'
 import { berekenWijzigingen } from '@/lib/keuzemodule/wijzigingen'
+import { kastAfbeeldingenUitCatalogus } from '@/lib/keuzemodule/catalogus-afbeeldingen'
 import type { Keuzes, Wijziging } from '@/lib/keuzemodule/types'
 import type { OfferAttachment } from '@/lib/types'
 import KeuzemoduleBeheer, { type FeedbackRonde, type UitdraaiBron } from './KeuzemoduleBeheer'
@@ -53,6 +54,7 @@ export default async function KeuzemoduleTab({ projectId, customerId, actief }: 
       catalogusTitel={(catalogus?.titel as string | undefined) ?? null}
       modellen={Object.fromEntries((modellen ?? []).map((m) => [m.code as string, ((m.data as { pg?: number | null })?.pg) ?? null]))}
       rondes={rondes}
+      catalogusTekeningen={Object.fromEntries(await kastAfbeeldingenUitCatalogus(service, kasten.filter((k) => !k.data?.afbeelding).map((k) => k.code)))}
     />
   )
 }

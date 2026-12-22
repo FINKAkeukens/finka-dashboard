@@ -947,6 +947,14 @@ export interface QuoteCustomerLine {
   // Blijft altijd zichtbaar in de interne editor — bepaalt alleen of de regel
   // meegaat naar de daadwerkelijke klantofferte (groen) of niet (rood).
   included: boolean
+  // Sectie Kasten als keukenindeling, pagina "Ook inbegrepen": na aanpassen
+  // in de editor staan aantal en maten (mm) los en is text alleen nog de
+  // omschrijving (gesplitst). Zonder gesplitst worden ze uit text gehaald.
+  gesplitst?: boolean
+  aantal?: string | null
+  maten?: { l?: string | null; b?: string | null; d?: string | null }
+  // Ook tonen als de regel al op een kaartje of bij de hele keuken staat.
+  altijdTonen?: boolean
 }
 
 export interface CustomerCostLine {
@@ -998,6 +1006,59 @@ export interface QuoteCustomerSection {
   // QuoteEditor.tsx) — dát blijft ongewijzigd, de anchor bepaalt alleen
   // tussen welke vaste blokken die groep terechtkomt.
   anchor?: QuotePageAnchor
+  // Witte achtergrond van de foto's laten wegvallen in de beige pagina
+  // (mix-blend-mode: multiply) — voor tekeningen/opstellingen op wit.
+  zonderWit?: boolean
+  // Alleen bij de sectie Kasten: 'keukenindeling' toont de kasten zoals in de
+  // keukenindeling (plattegrond + een kaartje per kast) en de regels hierboven
+  // op een eigen pagina "Ook inbegrepen". Ontbreekt = 'lijst' (zoals vroeger).
+  weergave?: 'lijst' | 'keukenindeling'
+  hele_keuken?: QuoteHeleKeukenRegel[]
+  // Witte achtergrond van de afbeeldingen bij "voor de hele keuken" laten
+  // wegvallen in de pagina (zoals zonderWit bij de foto's van een sectie).
+  hele_keuken_zonder_wit?: boolean
+  // Per kast uit de keukenindeling (sleutel = finka_keuzemodule_kasten.id):
+  // aangepaste maten, omschrijving (alleen voor de offerte) en, bij een
+  // opzetkast, de kast waar hij op staat.
+  // maatwerk: tekst "Maatwerk kast" i.p.v. de afbeelding; afwijkend: sterretje,
+  // de echte indeling wijkt deels af van de afbeelding.
+  kasten?: Record<string, { maten?: QuoteKastMaten; op?: QuoteOpKasten; omschrijving?: string; maatwerk?: boolean; afwijkend?: boolean }>
+  // Kasten die niet in de keukenindeling staan (bv. een hangkast).
+  extra_kasten?: QuoteExtraKast[]
+}
+
+// Bij een hang- of opzetkast: de kast(en) eronder (positienummers). Oudere
+// offertes hebben één nummer als tekst; zie opLijst in offerte-kasten.ts.
+export type QuoteOpKasten = string[] | string | null
+
+// Maten in mm: breedte, diepte, hoogte. null = leeg laten.
+export interface QuoteKastMaten {
+  b?: number | null
+  d?: number | null
+  h?: number | null
+}
+
+export interface QuoteHeleKeukenRegel {
+  label: string
+  tekst: string
+  // Staaltje: een afbeelding uit de catalogus of anders een kleur.
+  img?: string | null
+  // Zelf toegevoegde afbeeldingen (één of meer, bv. twee soorten grepen);
+  // vervangen img. Zie regelAfbeeldingen in src/lib/offerte-kasten.ts.
+  imgs?: string[]
+  kleur?: string | null
+}
+
+export interface QuoteExtraKast {
+  id: string
+  positie: string
+  naam: string
+  omschrijving: string
+  soort: 'kast' | 'hang' | 'opzet'
+  op?: QuoteOpKasten
+  maten?: QuoteKastMaten
+  maatwerk?: boolean
+  afwijkend?: boolean
 }
 
 export interface QuoteItem {

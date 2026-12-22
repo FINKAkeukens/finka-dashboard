@@ -37,6 +37,18 @@ export interface WinnerKast {
   uitvoering: Uitvoering | null
   // Bij apparaatkasten: wat voor apparaat erin komt.
   apparaat: string | null
+  // Afwijkende maten (mm) zoals Winner Flex ze bij de kast zet ("Hoogte =
+  // 730"); alleen wat er staat. Voor de kaartjes in de offerte.
+  maten: { b?: number; d?: number; h?: number }
+}
+
+function matenUit(regels: string[]): WinnerKast['maten'] {
+  const maten: WinnerKast['maten'] = {}
+  const sleutel = { hoogte: 'h', breedte: 'b', diepte: 'd' } as const
+  for (const m of regels.join(' / ').matchAll(/\b(Hoogte|Breedte|Diepte)\s*=\s*(\d+(?:[.,]\d+)?)/gi)) {
+    maten[sleutel[m[1].toLowerCase() as keyof typeof sleutel]] = Math.round(Number(m[2].replace(',', '.')))
+  }
+  return maten
 }
 
 export interface WinnerVoorstel {
@@ -177,6 +189,7 @@ export function parseWinnerFlex(pages: PdfPage[]): WinnerUitdraai {
         .map((s) => s.code.match(/-\d?(EN|ES|QG)$/)?.[1] as Uitvoering | undefined)
         .find((u) => !!u) ?? null,
       apparaat: soort === 'apparaat' ? apparaatLabel(p.code, p.regels) : null,
+      maten: matenUit(p.regels),
     })
   }
 

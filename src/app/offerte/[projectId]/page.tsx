@@ -1,12 +1,15 @@
 export const dynamic = 'force-dynamic'
 
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { createClient } from '@/lib/supabase/server'
 import { canAccessProject } from '@/lib/portal'
 import { redirect, notFound } from 'next/navigation'
 import { Customer, CustomerCostLine, Project, QUOTE_PAGE_ANCHORS, Quote, QuoteCustomerSection, QuotePageAnchor } from '@/lib/types'
 import PrintButton from './PrintButton'
 import DownloadButton from './DownloadButton'
+import KeukenindelingPages from './KeukenindelingPages'
+import { laadKeukenindelingVoorOfferte } from '@/lib/offerte-keukenindeling'
+import { volledigeTekst } from '@/lib/offerte-kasten'
 
 function formatPrice(n: number) {
   return new Intl.NumberFormat('nl-NL').format(Math.round(n))
@@ -69,8 +72,18 @@ function linesWeight(lines: { text: string }[]) {
 function imagesWeight(section: QuoteCustomerSection, lineCount: number) {
   if (!section.images?.length) return 0
   if (lineCount === 0) return 10
-  const imageCountFactor = Math.max(1, Math.ceil(section.images.length / 3))
-  return { klein: 5, medium: 7, groot: 10 }[section.imageSize ?? 'medium'] * imageCountFactor
+  const n = section.images.length
+  const basis = { klein: 5, medium: 7, groot: 10 }[section.imageSize ?? 'medium']
+  // Foto's onder/boven de tekst staan in één rij en worden bij veel foto's
+  // kleiner getoond (zie imageHeight verderop: ×0,8 vanaf 4, ×0,65 vanaf 6);
+  // pas vanaf 9 foto's rekenen we op een tweede rij. Vroeger telde elke 3
+  // foto's als een extra rij, waardoor een sectie als Apparatuur (7 regels +
+  // 6 foto's) onnodig over twee pagina's werd verdeeld.
+  if ((section.imagePosition ?? 'rechts') !== 'rechts') {
+    const rij = Math.ceil(basis * (n > 5 ? 0.65 : n > 3 ? 0.8 : 1))
+    return n > 8 ? rij * 2 : rij
+  }
+  return basis * Math.max(1, Math.ceil(n / 3))
 }
 
 // Beschikbare hoogte (px) voor een foto-only sectie ("Impressie" e.d.) — zie
@@ -82,6 +95,27 @@ function imagesWeight(section: QuoteCustomerSection, lineCount: number) {
 // de daadwerkelijk berekende beschikbare ruimte (167mm ≈ 631px pagina, min
 // padding/kop/label — zie git-historie voor de berekening).
 const PHOTO_ONLY_MAX_HEIGHT = { withHeading: 370, withoutHeading: 490 }
+
+// Raster voor een foto-sectie: in hoeveel rijen (1–3) worden de foto's het
+// grootst? Breedte = de pagina (297 mm ≈ 1122,5 px) min de marges (2 × 40),
+// met wat speling: is een rij ook maar een halve pixel te breed, dan schuift
+// de laatste foto door naar een extra rij die van de pagina valt. We rekenen
+// met liggende foto's (3:2); staande passen dan ook. Geeft de maat van één vak.
+const FOTO_GAP_X = 16
+const FOTO_GAP_Y = 12
+function fotoRaster(n: number, hoogte: number) {
+  const breedte = 1122 - 80 - 12
+  hoogte -= 12
+  let beste = { w: breedte, h: hoogte, score: 0 }
+  for (let rijen = 1; rijen <= Math.min(3, n); rijen++) {
+    const kolommen = Math.ceil(n / rijen)
+    const w = Math.floor((breedte - (kolommen - 1) * FOTO_GAP_X) / kolommen)
+    const h = Math.floor((hoogte - (rijen - 1) * FOTO_GAP_Y) / rijen)
+    const score = Math.min(w / 1.5, h)
+    if (score > beste.score) beste = { w, h, score }
+  }
+  return beste
+}
 
 // De toelichting/vervolg-pagina heeft een vaste hoogte (167mm) — bij een
 // korte tekst past dat ruim, maar een langere tekst (uitgebreide
@@ -242,6 +276,11 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         }
       : l
   )
+  // Sectie Kasten als keukenindeling (plattegrond + kaartjes): alleen laden
+  // als een sectie daarom vraagt.
+  const keukenindeling = sections.some((s) => s.category === 'kasten' && s.weergave === 'keukenindeling')
+    ? await laadKeukenindelingVoorOfferte(projectId)
+    : null
   const pageDisclaimers = quote.page_disclaimers ?? {}
   // Voorpagina-afbeelding komt uit de gekozen bibliotheekfoto — renders en de
   // tekening zijn bedoeld voor latere pagina's, niet voor de voorpagina.
@@ -313,8 +352,10 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
       const chunks: QuoteCustomerSection['lines'][] = []
       let current: QuoteCustomerSection['lines'] = []
       for (const line of s.lines) {
+        // Eerste stuk: minder ruimte als de "Wat zit erin"-kop er nog boven
+        // moet, en ruimte voor de foto's van de sectie.
         const budget = chunks.length === 0
-          ? LINE_BUDGET_WITH_HEADING - imagesWeight(s, s.lines.length) - 1
+          ? (firstPageHasHeading ? LINE_BUDGET_WITH_HEADING : LINE_BUDGET) - imagesWeight(s, s.lines.length) - 1
           : LINE_BUDGET - 1
         if (current.length && linesWeight([...current, line]) > Math.max(2, budget)) {
           chunks.push(current)
@@ -327,7 +368,8 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
     }
 
     const visibleSections: ChunkedSection[] = groupSections
-      .map((s) => ({ ...s, lines: s.lines.filter((l) => l.included && l.text.trim()) }))
+      // Regels die in de keukenindeling-editor gesplitst zijn weer als één tekst.
+      .map((s) => ({ ...s, lines: s.lines.map((l) => ({ ...l, text: volledigeTekst(l) })).filter((l) => l.included && l.text.trim()) }))
       .filter((s) => s.lines.length > 0 || (s.images && s.images.length > 0))
       .flatMap((s, sourceKey) => {
         const lineChunks = chunkLines(s)
@@ -453,7 +495,7 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
                   {section.images.map((url, i) => (
                     <div key={i} style={{ height: imageHeight, overflow: 'hidden', flexShrink: 0 }}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={url} alt="Sfeerfoto" style={{ height: '100%', width: 'auto', objectFit: 'contain', display: 'block', borderRadius: 10 }} />
+                      <img src={url} alt="Sfeerfoto" style={{ height: '100%', width: 'auto', objectFit: 'contain', display: 'block', ...(section.zonderWit ? { mixBlendMode: 'multiply' } : { borderRadius: 10 }) }} />
                     </div>
                   ))}
                 </div>
@@ -483,25 +525,30 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
                        enorme overloop). Een harde px-waarde kan dat
                        probleem niet hebben — zie PHOTO_ONLY_MAX_HEIGHT
                        hierboven voor waarom dit er twee zijn i.p.v. één. */}
-                    {/* Geen flexWrap: bij meerdere foto's moet maxWidth per
-                       foto al zo berekend zijn dat ze samen op één rij
-                       passen — wrappen zou een 2e rij opleveren die door
-                       overflow:hidden werd afgesneden (de vorige bug). */}
-                    <div style={{ flex: 1, minHeight: 0, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 16, overflow: 'hidden' }}>
-                      {section.images!.map((url, i) => (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          key={i}
-                          src={url}
-                          alt={section.title}
-                          style={{
-                            maxHeight: photoMaxHeight,
-                            maxWidth: `${Math.floor(88 / section.images!.length)}%`,
-                            width: 'auto', height: 'auto', objectFit: 'contain', display: 'block', borderRadius: 10,
-                          }}
-                        />
-                      ))}
-                    </div>
+                    {/* Foto's zo groot mogelijk: in 1, 2 of 3 rijen, wat de
+                       grootste foto's geeft (fotoRaster). Elke foto krijgt een
+                       vak met vaste px-maten, zodat er nooit een extra rij
+                       ontstaat die door overflow:hidden wegvalt. */}
+                    {(() => {
+                      const r = fotoRaster(section.images!.length, photoMaxHeight)
+                      return (
+                        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexWrap: 'wrap', alignContent: 'center', justifyContent: 'center', columnGap: FOTO_GAP_X, rowGap: FOTO_GAP_Y, overflow: 'hidden' }}>
+                          {section.images!.map((url, i) => (
+                            <div key={i} style={{ width: r.w, height: r.h, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={url}
+                                alt={section.title}
+                                style={{
+                                  maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto', objectFit: 'contain', display: 'block',
+                                  ...(section.zonderWit ? { mixBlendMode: 'multiply' } : { borderRadius: 10 }),
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    })()}
                     {section.disclaimer && (
                       <div style={{ flexShrink: 0, fontSize: 9, lineHeight: 1.5, color: '#9B9591', marginTop: 8 }}>
                         {renderInline(section.disclaimer)}
@@ -544,6 +591,34 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         </div>
       )
     })
+  }
+
+  // Als renderSectionGroup, maar een sectie Kasten met weergave
+  // "keukenindeling" krijgt eigen pagina's (KeukenindelingPages); de
+  // secties ervoor en erna lopen gewoon via renderSectionGroup. Foto's bij
+  // zo'n sectie komen daarna als fotopagina.
+  function renderGroup(groupSections: QuoteCustomerSection[], anchorKey: string) {
+    const out: ReactNode[] = []
+    let run: QuoteCustomerSection[] = []
+    const flush = () => {
+      if (run.length) out.push(<Fragment key={`${anchorKey}-${out.length}`}>{renderSectionGroup(run, `${anchorKey}-${out.length}`)}</Fragment>)
+      run = []
+    }
+    for (const s of groupSections) {
+      if (s.category === 'kasten' && s.weergave === 'keukenindeling' && keukenindeling) {
+        flush()
+        const showHeading = !headingState.shown
+        headingState.shown = true
+        out.push(
+          <KeukenindelingPages key={`${anchorKey}-${out.length}`} ki={keukenindeling} section={s} showHeading={showHeading} pageKey={`${anchorKey}-ki-${out.length}`} renderInline={renderInline} />
+        )
+        if (s.images?.length) run.push({ ...s, lines: [], disclaimer: undefined })
+      } else {
+        run.push(s)
+      }
+    }
+    flush()
+    return out
   }
 
   return (
@@ -689,7 +764,7 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         </div>
 
         {/* ─── Secties vóór Toelichting (bv. een sfeerbeeld meteen na de voorpagina) ─── */}
-        {renderSectionGroup(sectionsByAnchor.get('toelichting')!, 'toelichting')}
+        {renderGroup(sectionsByAnchor.get('toelichting')!, 'toelichting')}
 
         {/* ─── Pagina 2: Toelichting ─── */}
         {quote.customer_intro_text && (
@@ -697,7 +772,7 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         )}
 
         {/* ─── Secties vóór Kosten (standaard: hier komen "Wat zit erin"-secties zonder expliciete keuze terecht) ─── */}
-        {renderSectionGroup(sectionsByAnchor.get('kosten')!, 'kosten')}
+        {renderGroup(sectionsByAnchor.get('kosten')!, 'kosten')}
 
         {/* ─── Kosten (optioneel, alleen als staff dit expliciet heeft ingevuld) ─── */}
         {costLines.length > 0 && (
@@ -749,10 +824,10 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         )}
 
         {/* ─── Secties vóór Aansluitingen ─── */}
-        {renderSectionGroup(sectionsByAnchor.get('aansluitingen')!, 'aansluitingen')}
+        {renderGroup(sectionsByAnchor.get('aansluitingen')!, 'aansluitingen')}
 
         {/* ─── Secties vóór Prijspagina ─── */}
-        {renderSectionGroup(sectionsByAnchor.get('prijs')!, 'prijs')}
+        {renderGroup(sectionsByAnchor.get('prijs')!, 'prijs')}
 
         {/* ─── Prijspagina ─── */}
         {price != null && (
@@ -781,7 +856,7 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         )}
 
         {/* ─── Secties vóór Tekening ─── */}
-        {renderSectionGroup(sectionsByAnchor.get('tekening')!, 'tekening')}
+        {renderGroup(sectionsByAnchor.get('tekening')!, 'tekening')}
 
         {/* ─── Tekening / renders ─── */}
         {(() => {
@@ -860,7 +935,7 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         })()}
 
         {/* ─── Secties vóór Vervolg ─── */}
-        {renderSectionGroup(sectionsByAnchor.get('vervolg')!, 'vervolg')}
+        {renderGroup(sectionsByAnchor.get('vervolg')!, 'vervolg')}
 
         {/* ─── Vervolg — eigen pagina, zelfde stijl als § 01 Toelichting ─── */}
         {quote.customer_closing_heading && (
@@ -868,7 +943,7 @@ export default async function OffertePreviewPage({ params }: { params: Promise<{
         )}
 
         {/* ─── Secties vóór Afsluiting ─── */}
-        {renderSectionGroup(sectionsByAnchor.get('afsluiting')!, 'afsluiting')}
+        {renderGroup(sectionsByAnchor.get('afsluiting')!, 'afsluiting')}
 
         {/* ─── Afsluitpagina ─── */}
         <div className="page" style={{ display: 'flex', flexDirection: 'column' }}>

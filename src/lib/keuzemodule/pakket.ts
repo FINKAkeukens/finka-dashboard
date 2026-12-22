@@ -22,6 +22,7 @@ import type { Pakket, PakketExtra, PakketGreep, PakketKast } from './types'
 import type { Plattegrond, Vak } from './plattegrond'
 import { parseProtectedUrl } from '@/lib/storage-url'
 import { zonderPrijzen } from './wijzigingen'
+import { kastAfbeeldingenUitCatalogus } from './catalogus-afbeeldingen'
 
 // Stelt per project samen wat het portaal mag tonen. Draait alleen op de
 // server (service-role): de catalogus en de brutoprijzen blijven hier, de
@@ -71,7 +72,8 @@ export interface KeuzemoduleKast {
   // afbeelding: opgeslagen (publieke) URL in de afgeschermde bucket
   // project-documenten, uit de elementenlijst geknipt.
   // toelichting: opmerking van FINKA bij deze kast, voor de klant.
-  data: { naam?: string; apparaat?: string; apparaat_voorstel?: string; apparaat_omschrijving?: string; uitvoering?: Uitvoering; afbeelding?: string; toelichting?: string }
+  // maten: afwijkende maten uit Winner Flex (mm), zie WinnerKast.maten.
+  data: { naam?: string; apparaat?: string; apparaat_voorstel?: string; apparaat_omschrijving?: string; uitvoering?: Uitvoering; afbeelding?: string; toelichting?: string; maten?: { b?: number; d?: number; h?: number } }
   zichtbaar: boolean
   volgorde: number
 }
@@ -156,13 +158,17 @@ export async function bouwPakket(service: Service, projectId: string, { metPrijz
     return null
   }
 
-  // Kastafbeeldingen: de bucket is privé, dus één batch kortlevende links.
-  const paden = kasten.map((k) => parseProtectedUrl(k.data?.afbeelding)?.path).filter((p): p is string => !!p)
+  // Kastafbeeldingen (en een bovenaanzicht als afbeelding): de bucket is
+  // privé, dus één batch kortlevende links.
+  const plattegrondPad = parseProtectedUrl(instelling.plattegrond?.afbeelding)?.path
+  const paden = [...kasten.map((k) => parseProtectedUrl(k.data?.afbeelding)?.path), plattegrondPad].filter((p): p is string => !!p)
   const getekend = new Map<string, string>()
   if (paden.length) {
     const { data } = await service.storage.from('project-documenten').createSignedUrls(paden, 3600)
     for (const d of data ?? []) if (d.path && d.signedUrl) getekend.set(d.path, d.signedUrl)
   }
+  // Geen tekening uit de elementenlijst: die uit de catalogus.
+  const uitCatalogus = await kastAfbeeldingenUitCatalogus(service, kasten.map((k) => k.code))
 
   const pakketKasten: PakketKast[] = kasten.map((k) => {
     const defs = extrasVoor(k.code, k.soort)
@@ -201,7 +207,7 @@ export async function bouwPakket(service: Service, projectId: string, { metPrijz
       apparaatOmschrijving: k.data?.apparaat_omschrijving?.trim() || null,
       uitvoering: k.data?.uitvoering ?? null,
       toelichting: k.data?.toelichting?.trim() || null,
-      afbeelding: getekend.get(parseProtectedUrl(k.data?.afbeelding)?.path ?? '') ?? null,
+      afbeelding: getekend.get(parseProtectedUrl(k.data?.afbeelding)?.path ?? '') ?? uitCatalogus.get(k.code) ?? null,
     }
   })
 
@@ -227,7 +233,9 @@ export async function bouwPakket(service: Service, projectId: string, { metPrijz
     opties: algemeen,
     toelichting: v.toelichting?.trim() || null,
     ronde: instelling.ronde,
-    plattegrond: instelling.plattegrond,
+    plattegrond: instelling.plattegrond && plattegrondPad
+      ? { ...instelling.plattegrond, afbeelding: getekend.get(plattegrondPad) }
+      : instelling.plattegrond,
     kasten: pakketKasten,
     keuken: {
       front: v.front ?? null,

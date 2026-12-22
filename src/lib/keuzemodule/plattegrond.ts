@@ -11,12 +11,78 @@ export type Front = 'up' | 'down' | 'left' | 'right'
 
 // lx/ly: waar Winner Flex het positienummer zette. Gebruikt voor
 // bovenkasten, zodat hun nummer niet over dat van de onderkast valt.
-export type Vak = { x: number; y: number; w: number; h: number; lx: number; ly: number; front: Front | null; wand?: boolean }
+// punt: geen getekend vak maar een genummerd punt op lx/ly, zelf geplaatst
+// op een bovenaanzicht dat als afbeelding is geüpload.
+export type Vak = { x: number; y: number; w: number; h: number; lx: number; ly: number; front: Front | null; wand?: boolean; punt?: boolean }
 
 export type Plattegrond = {
   // viewBox van de tekening: [x, y, breedte, hoogte]
   kader: [number, number, number, number]
   muren: string[] // SVG-paden, te tekenen met fill-rule evenodd
+  // Bovenaanzicht als afbeelding (PNG/JPG) i.p.v. uit een PDF getekend: de
+  // opgeslagen URL in de afgeschermde bucket; kader = [0, 0, breedte, hoogte]
+  // van de afbeelding, muren leeg, de kasten als punten (Vak.punt).
+  afbeelding?: string
+}
+
+export function puntVak(x: number, y: number): Vak {
+  return { x, y, w: 0, h: 0, lx: x, ly: y, front: null, punt: true }
+}
+
+// Getekend vak op een bovenaanzicht als afbeelding. De voorkant raden we:
+// de zijde tegenover de muur waar de kast tegenaan staat (muren eerst
+// tekenen); staat hij nergens tegen (eiland), dan de lange zijde aan de kant
+// van het midden van de tekening. Aan te passen in het dashboard.
+// Bovenkasten krijgen hun nummer opzij, zoals in Winner Flex.
+export function getekendVak(r: Rect, kader: Plattegrond['kader'], bovenkast: boolean, muren: string[] = []): Vak {
+  const tegenover: Record<Front, Front> = { up: 'down', down: 'up', left: 'right', right: 'left' }
+  // Afstand van elke zijde van de kast tot de dichtstbijzijnde muur die
+  // ernaast ligt (overlap langs die zijde).
+  const marge = Math.max(kader[2], kader[3]) / 60
+  const naMuur: [Front, number][] = []
+  for (const m of muren.map(muurRect).filter((x): x is Rect => !!x)) {
+    const overlapX = Math.min(r.x + r.w, m.x + m.w) - Math.max(r.x, m.x) > 0
+    const overlapY = Math.min(r.y + r.h, m.y + m.h) - Math.max(r.y, m.y) > 0
+    if (overlapX) naMuur.push(['up', Math.abs(r.y - (m.y + m.h))], ['down', Math.abs(m.y - (r.y + r.h))])
+    if (overlapY) naMuur.push(['left', Math.abs(r.x - (m.x + m.w))], ['right', Math.abs(m.x - (r.x + r.w))])
+  }
+  const achter = naMuur.filter(([, d]) => d < marge).sort((a, b) => a[1] - b[1])[0]?.[0]
+  let front: Front
+  if (achter) front = tegenover[achter]
+  else {
+    const mx = kader[0] + kader[2] / 2
+    const my = kader[1] + kader[3] / 2
+    front = r.w >= r.h
+      ? (r.y + r.h / 2 > my ? 'up' : 'down')
+      : (r.x + r.w / 2 > mx ? 'left' : 'right')
+  }
+  return {
+    ...r,
+    lx: bovenkast ? r.x + r.w * 0.8 : r.x + r.w / 2,
+    ly: bovenkast ? r.y + r.h * 0.3 : r.y + r.h / 2,
+    front,
+    ...(bovenkast ? { wand: true } : {}),
+  }
+}
+
+type Rect = { x: number; y: number; w: number; h: number }
+
+// Terug van muurPad naar een rechthoek (alleen voor zelf getekende muren).
+function muurRect(d: string): Rect | null {
+  const m = d.match(/^M(-?[\d.]+) (-?[\d.]+)h(-?[\d.]+)v(-?[\d.]+)/)
+  return m ? { x: +m[1], y: +m[2], w: +m[3], h: +m[4] } : null
+}
+
+// Muur als rechthoek, als SVG-pad (zelfde vorm als de muren uit een PDF).
+export function muurPad(r: Rect) {
+  const n = (v: number) => Math.round(v * 10) / 10
+  return `M${n(r.x)} ${n(r.y)}h${n(r.w)}v${n(r.h)}h${n(-r.w)}Z`
+}
+
+// Een bovenaanzicht als afbeelding met muren of kastvakken erover getekend:
+// dan tonen we de rustige lijnentekening i.p.v. de afbeelding.
+export function isSchoon(p: Plattegrond, vakken: (Vak | null)[]) {
+  return !p.afbeelding || p.muren.length > 0 || vakken.some((v) => v && !v.punt)
 }
 
 type Punt = [number, number]
@@ -313,4 +379,30 @@ function frontVan(b: Box, stroken: Box[], muurRanden: Box[]): Front | null {
   }
   const [beste, waarde] = (Object.entries(score) as [Front, number][]).sort((a, b) => b[1] - a[1])[0]
   return waarde > 0 ? beste : null
+}
+
+// Genummerde punten (zelf geklikt op een bovenaanzicht als afbeelding) netjes
+// uitlijnen: punten die bijna op dezelfde hoogte staan krijgen precies
+// dezelfde hoogte, en net zo voor punten die bijna recht onder elkaar staan.
+// Alleen voor de weergave; de opgeslagen plek blijft zoals geklikt.
+export function uitgelijndePunten(vakken: Vak[], kader: Plattegrond['kader']): Map<Vak, { lx: number; ly: number }> {
+  const marge = Math.max(kader[2], kader[3]) / 40
+  const uit = new Map<Vak, { lx: number; ly: number }>(vakken.map((v) => [v, { lx: v.lx, ly: v.ly }]))
+  const lijn = (as: 'lx' | 'ly') => {
+    const gesorteerd = [...vakken].sort((a, b) => a[as] - b[as])
+    let groep: Vak[] = []
+    const sluit = () => {
+      const gem = groep.reduce((s, v) => s + v[as], 0) / groep.length
+      for (const v of groep) uit.get(v)![as] = gem
+      groep = []
+    }
+    for (const v of gesorteerd) {
+      if (groep.length && v[as] - groep[groep.length - 1][as] > marge) sluit()
+      groep.push(v)
+    }
+    if (groep.length) sluit()
+  }
+  lijn('lx')
+  lijn('ly')
+  return uit
 }

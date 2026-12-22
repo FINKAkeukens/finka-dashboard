@@ -18,6 +18,8 @@ import AppliancePickerModal from './AppliancePickerModal'
 import SnippetPicker from '@/components/SnippetPicker'
 import { insertSnippetText, QUOTE_TEXT_FIELDS, snippetsFor } from '@/lib/quote-text-snippets'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import KastenKeukenindelingEditor from './KastenKeukenindelingEditor'
+import type { Keukenindeling } from '@/lib/offerte-kasten'
 
 const TYPE_LABELS: Record<QuoteItemType, string> = {
   apparaat: 'Apparaat',
@@ -181,7 +183,7 @@ const DEFAULT_ACCESSOIRES_SECTION = {
 }
 
 function normalizeSections(sections: unknown): QuoteCustomerSection[] {
-  const normalized = !Array.isArray(sections)
+  const normalized: QuoteCustomerSection[] = !Array.isArray(sections)
     ? []
     : (sections as Array<Record<string, unknown>>).map((s) => ({
         category: (s.category as QuoteCustomerSection['category']) ?? 'overig',
@@ -190,7 +192,9 @@ function normalizeSections(sections: unknown): QuoteCustomerSection[] {
           ? (s.lines as unknown[]).map((l) => {
               if (typeof l === 'string') return { text: l, included: true }
               const line = l as Record<string, unknown>
-              return { text: (line.text as string) ?? '', included: (line.included as boolean) ?? true }
+              // Extra velden (gesplitst, aantal, maten, altijdTonen) van de
+              // keukenindeling-weergave bewaren.
+              return { ...line, text: (line.text as string) ?? '', included: (line.included as boolean) ?? true }
             })
           : [],
         images: Array.isArray(s.images) ? (s.images as string[]) : [],
@@ -200,6 +204,13 @@ function normalizeSections(sections: unknown): QuoteCustomerSection[] {
         // Ontbreekt bij secties van vóór deze functie — 'kosten' reproduceert
         // exact het oude gedrag (alle secties samen ná Toelichting, vóór Kosten).
         anchor: (s.anchor as QuoteCustomerSection['anchor']) ?? 'kosten',
+        zonderWit: s.zonderWit as boolean | undefined,
+        // Sectie Kasten als keukenindeling (zie KastenKeukenindelingEditor).
+        weergave: s.weergave as QuoteCustomerSection['weergave'],
+        hele_keuken: s.hele_keuken as QuoteCustomerSection['hele_keuken'],
+        hele_keuken_zonder_wit: s.hele_keuken_zonder_wit as boolean | undefined,
+        kasten: s.kasten as QuoteCustomerSection['kasten'],
+        extra_kasten: s.extra_kasten as QuoteCustomerSection['extra_kasten'],
       }))
 
   if (!normalized.some((s) => s.category === 'accessoires')) {
@@ -236,6 +247,7 @@ export default function QuoteEditor({
   appliances,
   defaultTexts,
   textSnippets,
+  keukenindeling = null,
 }: {
   projectId: string
   quote: Quote | null
@@ -244,6 +256,7 @@ export default function QuoteEditor({
   appliances: Appliance[]
   defaultTexts: DefaultTexts
   textSnippets: QuoteTextSnippet[]
+  keukenindeling?: Keukenindeling | null
 }) {
   const supabase = createClient()
   const router = useRouter()
@@ -648,6 +661,10 @@ export default function QuoteEditor({
     setCustomerSections((prev) => [...prev, { category: 'overig', title: 'Nieuwe sectie', lines: [], anchor: 'kosten' }])
   }
 
+  function updateSection(index: number, patch: Partial<QuoteCustomerSection>) {
+    setCustomerSections((prev) => prev.map((s, i) => (i === index ? { ...s, ...patch } : s)))
+  }
+
   function updateSectionTitle(index: number, title: string) {
     setCustomerSections((prev) => prev.map((s, i) => (i === index ? { ...s, title } : s)))
   }
@@ -753,6 +770,14 @@ export default function QuoteEditor({
       })
       return next
     })
+  }
+
+  // Staaltjes bij "voor de hele keuken" (sectie Kasten als keukenindeling).
+  async function uploadKastenAfbeelding(file: File) {
+    if (!quote) return null
+    setError('')
+    const ext = file.name.split('.').pop()
+    return uploadImage(file, `${quote.id}/staal-${crypto.randomUUID()}.${ext}`)
   }
 
   async function handleSectionImageUpload(index: number, e: React.ChangeEvent<HTMLInputElement>) {
@@ -1759,6 +1784,11 @@ export default function QuoteEditor({
               </div>
               {!collapsed && (
               <>
+              {section.category === 'kasten' && (
+                <KastenKeukenindelingEditor section={section} keukenindeling={keukenindeling} onChange={(patch) => updateSection(sIdx, patch)} uploadAfbeelding={uploadKastenAfbeelding} />
+              )}
+              {/* Kasten als keukenindeling: de regels staan in "Ook inbegrepen" hierboven. */}
+              {!(section.category === 'kasten' && section.weergave === 'keukenindeling' && keukenindeling) && (
               <div className="space-y-1">
                 {section.lines.map((line, lIdx) => (
                   <div
@@ -1803,11 +1833,14 @@ export default function QuoteEditor({
                   </div>
                 ))}
               </div>
+              )}
               <div className="flex items-center gap-2 flex-wrap">
+                {!(section.category === 'kasten' && section.weergave === 'keukenindeling' && keukenindeling) && (
                 <Button variant="outline" size="sm" onClick={() => addSectionLine(sIdx)}>
                   <Plus size={12} className="mr-1.5" />
                   Regel
                 </Button>
+                )}
                 <SnippetPicker
                   label="Standaardregels"
                   align="left"
@@ -1883,6 +1916,18 @@ export default function QuoteEditor({
                         {size}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={() => updateSection(sIdx, { zonderWit: !section.zonderWit })}
+                      title="Witte achtergrond van de foto's laten wegvallen in de pagina (voor tekeningen en opstellingen)"
+                      className={`ml-1 text-xs px-2 py-1 rounded-md border transition-colors ${
+                        section.zonderWit
+                          ? 'bg-[#1C1B19] text-white border-[#1C1B19]'
+                          : 'bg-white text-[#6B6560] border-[#DDD8D2] hover:border-[#1C1B19]'
+                      }`}
+                    >
+                      Zonder wit
+                    </button>
                   </div>
                 )}
               </div>

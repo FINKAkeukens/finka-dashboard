@@ -87,9 +87,16 @@ export default function CatalogusVernieuwen({ catalogi }: { catalogi: CatalogusI
           ...resultaat.corpus.map((x) => ({ ref: x.img, soort: 'corpus' as const, code: x.code, extra: '' })),
           ...resultaat.werkbladen.map((x) => ({ ref: x.img, soort: 'werkblad' as const, code: x.code, extra: x.compact ? '-compact' : '' })),
           ...resultaat.grepen.map((x) => ({ ref: x.img, soort: 'greep' as const, code: x.code, extra: '' })),
+          ...resultaat.modellen.map((x) => ({ ref: x.img, soort: 'model' as const, code: x.naam, extra: '' })),
         ]
-        const refs = alle.filter((r): r is Staal & { ref: ImageRef } => !!r.ref)
-        const blobs = await knipStalen(pdf, refs.map((r) => r.ref), setVoortgang)
+        const stalen = alle.filter((r): r is Staal & { ref: ImageRef } => !!r.ref)
+        // Kasttekeningen: één per groep bestelnummers, witrand eraf.
+        const tekeningen = resultaat.kastBlokken.map((ref, i) => ({ ref, soort: 'kast' as const, code: `blok-${i}`, extra: '' }))
+        const blobs = new Map([
+          ...(await knipStalen(pdf, stalen.map((r) => r.ref), setVoortgang)),
+          ...(await knipStalen(pdf, tekeningen.map((r) => r.ref), setVoortgang, { stap: 'Kasttekeningen uitknippen', bijsnijden: true })),
+        ])
+        const refs = [...stalen, ...tekeningen]
         let klaar = 0
         const queue = refs.slice()
         const werker = async () => {
@@ -100,7 +107,7 @@ export default function CatalogusVernieuwen({ catalogi }: { catalogi: CatalogusI
             const { error } = await supabase.storage.from('catalogus').upload(pad, blob, { contentType: blob.type || 'image/webp' })
             if (error) throw new Error(`Staal ${r.code} uploaden mislukt: ${error.message}`)
             urls.set(r.ref, supabase.storage.from('catalogus').getPublicUrl(pad).data.publicUrl)
-            setVoortgang({ stap: 'Stalen uploaden', klaar: ++klaar, totaal: refs.length })
+            setVoortgang({ stap: 'Stalen en kasttekeningen uploaden', klaar: ++klaar, totaal: refs.length })
           }
         }
         await Promise.all(Array.from({ length: UPLOAD_PARALLEL }, werker))

@@ -74,12 +74,17 @@ export interface CatalogusModel {
   naam: string
   // null = Woodline zonder vaste prijsgroep ("*" in het overzicht).
   pg: number | null
+  // Grote frontfoto op de modelpagina ("model FLAVIA"), voor de offerte.
+  img: ImageRef | null
 }
 
 export interface CatalogusKast {
   code: string
   // Prijs per prijsgroep 1 t/m 8.
   prijzen: number[]
+  // Index in Catalogus.kastBlokken: de tekening van de groep bestelnummers
+  // waar deze kast in staat.
+  blok: number | null
 }
 
 export interface CatalogusAccessoire {
@@ -95,6 +100,9 @@ export interface Catalogus {
   grepen: CatalogusGreep[]
   modellen: CatalogusModel[]
   kasten: CatalogusKast[]
+  // Tekening links naast elke groep bestelnummers (vectortekening: de
+  // browser rendert de pagina en knipt dit vak uit, zoals bij de stalen).
+  kastBlokken: ImageRef[]
   accessoires: CatalogusAccessoire[]
   waarschuwingen: string[]
 }
@@ -321,11 +329,33 @@ function parseModellen(pages: PdfPage[]): CatalogusModel[] {
         if (!pg) continue
         const naam = r.items.find((t) => t.x < kop.x - 20 && t.x > kop.x - 170 && /^[A-ZÄÖÜ][A-ZÄÖÜ-]{2,}$/.test(t.s.trim()))
         if (!naam || out.some((m) => m.naam === naam.s.trim())) continue
-        out.push({ naam: naam.s.trim(), pg: pg.s.trim() === '*' ? null : Number(pg.s) })
+        out.push({ naam: naam.s.trim(), pg: pg.s.trim() === '*' ? null : Number(pg.s), img: null })
       }
     }
   }
   return out
+}
+
+// Elke modelpagina begint met "model FLAVIA" bovenaan, met daaronder links de
+// grote frontfoto: de grootste afbeelding bovenin de pagina. Een model kan
+// meer pagina's hebben; de eerste telt.
+function parseModelAfbeeldingen(pages: PdfPage[]): Map<string, ImageRef> {
+  const uit = new Map<string, ImageRef>()
+  for (const page of pages) {
+    const kop = page.texts.find((t) => /^model$/i.test(t.s.trim()) && t.y < 100)
+    if (!kop) continue
+    const naam = page.texts
+      .filter((t) => Math.abs(t.y - kop.y) < 4 && t.x > kop.x)
+      .sort((a, b) => a.x - b.x)
+      .map((t) => t.s.trim())
+      .find((s) => /^[A-ZÄÖÜ][A-ZÄÖÜ-]{2,}$/.test(s))
+    if (!naam || uit.has(naam)) continue
+    const foto = page.images
+      .filter((b) => b.y < 140 && b.w > 80 && b.h > 80)
+      .sort((a, b) => b.w * b.h - a.w * a.h)[0]
+    if (foto) uit.set(naam, { page: page.n, box: foto })
+  }
+  return uit
 }
 
 // ---------- kasten (prijzen per prijsgroep) ----------
@@ -335,9 +365,56 @@ function parseModellen(pages: PdfPage[]): CatalogusModel[] {
 // versie is de code.
 const KAST_CODE = /^[A-Z]{1,6}\d?[A-Z]*\d*-[0-9A-Z.\-/]+$/
 
-function parseKasten(pages: PdfPage[]): CatalogusKast[] {
+// Elke groep bestelnummers begint met een omschrijving ("Onderkast / 2
+// korfladen") in een vaste kolom; de tekening staat links daarvan, tussen de
+// badges (34/45/XL) en de paginaverwijzingen (126, 326 …). Het vak loopt van
+// net onder de lijn boven de omschrijving tot net boven de volgende groep.
+// Posities gelden voor een rechterpagina ("Bestelnr." op x≈303); linker
+// pagina's liggen een stuk naar links, dus alles schuift mee met dat kopje.
+const BESTELNR_X = 303
+const OMSCHRIJVING_X = 198
+// Iets rechts van de badges (34/45/XL en de ronde icoontjes eronder).
+const TEKENING_X = 88
+
+function kastBlokkenOp(page: PdfPage) {
+  const kop = page.texts.find((t) => /^Bestelnr\.?$/.test(t.s.trim()))
+  const dx = kop ? kop.x - BESTELNR_X : 0
+  const omschrijvingX = OMSCHRIJVING_X + dx
+  const tekeningX = TEKENING_X + dx
+  // Een groep begint waar na een witregel weer tekst in de kolom staat.
+  // Ingesprongen regels ("traverse") en opsommingen tellen mee voor de
+  // witregel, maar een groep begint altijd links in de kolom.
+  const kolom = page.texts
+    .filter((t) => t.x > omschrijvingX - 2 && t.x < omschrijvingX + 30)
+    .sort((a, b) => a.y - b.y)
+  const titels = kolom.filter((t, i) =>
+    Math.abs(t.x - omschrijvingX) < 2 && !/^[•·]/.test(t.s.trim()) && (i === 0 || t.y - kolom[i - 1].y > 12))
+  return titels.map((t, i) => {
+    const volgende = titels[i + 1]
+    const top = t.y - 8
+    const bottom = volgende ? volgende.y - 12 : Math.min(page.h - 60, t.y + 110)
+    // Paginaverwijzingen rechts van de tekening: daar houdt het vak op.
+    const refs = page.texts.filter((r) => /^\d{3}$/.test(r.s.trim()) && r.x > 150 + dx && r.x < omschrijvingX - 4 && r.y > top && r.y < bottom)
+    const rechts = refs.length ? Math.min(...refs.map((r) => r.x)) - 2 : omschrijvingX - 6
+    return { top, bottom, box: { x: tekeningX, y: top, w: rechts - tekeningX, h: bottom - top } }
+  })
+}
+
+function parseKasten(pages: PdfPage[]): { kasten: CatalogusKast[]; blokken: ImageRef[] } {
   const out = new Map<string, number[]>()
+  const blokVan = new Map<string, number>()
+  const blokken: ImageRef[] = []
   for (const page of pages) {
+    const opPagina = kastBlokkenOp(page).map((b) => ({ ...b, index: -1 }))
+    const blokVoor = (y: number) => {
+      const b = opPagina.filter((x) => x.top <= y + 4).pop()
+      if (!b || y > b.bottom + 4) return null
+      if (b.index === -1) {
+        b.index = blokken.length
+        blokken.push({ page: page.n, box: b.box })
+      }
+      return b.index
+    }
     for (const r of rows(page.texts)) {
       const toks = tokens(r.items)
       for (let i = 0; i < toks.length; i++) {
@@ -349,11 +426,17 @@ function parseKasten(pages: PdfPage[]): CatalogusKast[] {
           if (isInt(toks[j].s)) getallen.push(Number(toks[j].s))
           else if (getallen.length) break
         }
-        if (getallen.length === 8 && !out.has(t.s)) out.set(t.s, getallen)
+        if (getallen.length !== 8) continue
+        if (!out.has(t.s)) out.set(t.s, getallen)
+        // Dezelfde code kan eerst in een tabel zonder tekening staan.
+        if (!blokVan.has(t.s)) {
+          const blok = blokVoor(t.y)
+          if (blok !== null) blokVan.set(t.s, blok)
+        }
       }
     }
   }
-  return [...out].map(([code, prijzen]) => ({ code, prijzen }))
+  return { kasten: [...out].map(([code, prijzen]) => ({ code, prijzen, blok: blokVan.get(code) ?? null })), blokken }
 }
 
 // ---------- accessoires ----------
@@ -484,15 +567,18 @@ export function benodigdePaginas(outline: OutlineEntry[], pageCount: number): { 
     ...sectionPages(outline, WERKBLAD_DECORS, pageCount),
     ...greepPaginaBereik(outline),
   ]
+  // Hoofdstuk "Models": overzicht + een pagina per model (met frontfoto).
+  const modelPaginas = sectionPages(outline, /^Models$/i, pageCount)
   const tekst = [
     ...stalen,
+    ...modelPaginas,
     ...sectionPages(outline, /^Modeloverzicht$/i, pageCount),
     ...KAST_HOOFDSTUKKEN.flatMap((re) => sectionPages(outline, re, pageCount)),
     ...sectionPages(outline, /^Toebehoor$/i, pageCount),
     1,
   ]
   const uniek = (xs: number[]) => [...new Set(xs)].filter((n) => n >= 1 && n <= pageCount).sort((a, b) => a - b)
-  return { tekst: uniek(tekst), afbeeldingen: uniek(stalen) }
+  return { tekst: uniek(tekst), afbeeldingen: uniek([...stalen, ...modelPaginas]) }
 }
 
 // ---------- alles ----------
@@ -529,9 +615,10 @@ export function parseCatalogus(outline: OutlineEntry[], pages: Map<number, PdfPa
   const grepen = parseGrepen(get(greepPaginas))
   if (!greepPaginas.length) waarschuwingen.push('Geen greephoofdstukken (Knoppen / Boorafstand) gevonden')
 
-  const modellen = parseModellen(section(/^Modeloverzicht$/i, 'Modeloverzicht'))
+  const modelFotos = parseModelAfbeeldingen(get(sectionPages(outline, /^Models$/i, pageCount)))
+  const modellen = parseModellen(section(/^Modeloverzicht$/i, 'Modeloverzicht')).map((m) => ({ ...m, img: modelFotos.get(m.naam) ?? null }))
 
-  const kasten = parseKasten(KAST_HOOFDSTUKKEN.flatMap((re) => section(re, re.source)))
+  const { kasten, blokken: kastBlokken } = parseKasten(KAST_HOOFDSTUKKEN.flatMap((re) => section(re, re.source)))
   const accessoires = parseAccessoires(section(/^Toebehoor$/i, 'Toebehoor'))
 
   const titel = pages.get(1)?.texts.map((t) => t.s).join(' ').match(/SK\s?\d{3}[^\n]{0,20}\d{4}/)?.[0] ?? null
@@ -543,5 +630,5 @@ export function parseCatalogus(outline: OutlineEntry[], pages: Map<number, PdfPa
     if (lijst.length < min) waarschuwingen.push(`Weinig ${naam} gevonden (${lijst.length}); controleer de catalogus`)
   }
 
-  return { titel, corpus, werkbladen, grepen, modellen, kasten, accessoires, waarschuwingen }
+  return { titel, corpus, werkbladen, grepen, modellen, kasten, kastBlokken, accessoires, waarschuwingen }
 }

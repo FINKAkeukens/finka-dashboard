@@ -10,6 +10,7 @@ import type { KeuzemoduleInstelling, KeuzemoduleKast } from '@/lib/keuzemodule/p
 import type { Wijziging } from '@/lib/keuzemodule/types'
 import { KAST_SOORT_LABELS, WERKBLAD_MATERIAAL, extrasVoor, werkbladMateriaalUit, type KastSoort, type WerkbladMateriaal } from '@/lib/keuzemodule/klantlaag'
 import PlattegrondTekening from '@/components/keuzemodule/PlattegrondTekening'
+import { getekendVak, muurPad, puntVak, type Front, type Plattegrond } from '@/lib/keuzemodule/plattegrond'
 import Wijzigingsrapport from './Wijzigingsrapport'
 import { fileHref } from '@/lib/storage-url'
 import { TYPE_LABELS, getSpecSummary } from '@/lib/appliance-utils'
@@ -29,6 +30,8 @@ export interface FeedbackRonde {
   wijzigingen: Wijziging[]
 }
 
+const isAfbeelding = (b: string | File): b is File => typeof b !== 'string' && b.type.startsWith('image/')
+
 const veld = 'w-full rounded-lg border border-[#DDD8D2] bg-white px-2.5 py-1.5 text-sm text-[#1C1B19]'
 
 // Suggesties voor het apparaat per kast; vrij invullen mag ook.
@@ -39,7 +42,7 @@ function euro(n: number) {
 }
 
 export default function KeuzemoduleBeheer({
-  projectId, customerId, actief, instelling, kasten, bronnen, catalogusTitel, modellen, rondes,
+  projectId, customerId, actief, instelling, kasten, bronnen, catalogusTitel, modellen, rondes, catalogusTekeningen = {},
 }: {
   projectId: string
   customerId: string
@@ -50,6 +53,8 @@ export default function KeuzemoduleBeheer({
   catalogusTitel: string | null
   modellen: Record<string, number | null>
   rondes: FeedbackRonde[]
+  // Kastcode → tekening uit de catalogus, voor kasten zonder eigen tekening.
+  catalogusTekeningen?: Record<string, string>
 }) {
   const router = useRouter()
   const supabase = createClient()
@@ -61,6 +66,12 @@ export default function KeuzemoduleBeheer({
   const [tekenBron, setTekenBron] = useState<string | File>('')
   const [melding, setMelding] = useState('')
   const [selId, setSelId] = useState<string | null>(null)
+  // Bovenaanzicht als afbeelding: de kast die bij de volgende klik op de
+  // afbeelding geplaatst wordt.
+  const [plaatsId, setPlaatsId] = useState<string | null>(null)
+  // Muren tekenen op een bovenaanzicht als afbeelding (rustige tekening).
+  const [muurModus, setMuurModus] = useState(false)
+  const [plattegrond, setPlattegrond] = useState(instelling?.plattegrond ?? null)
   const [voorstel, setVoorstel] = useState(instelling?.voorstel ?? {})
   const [pg, setPg] = useState<number | null>(instelling?.prijsgroep ?? null)
   const [lokaleKasten, setLokaleKasten] = useState(kasten)
@@ -77,6 +88,7 @@ export default function KeuzemoduleBeheer({
     setLokaleKasten(kasten)
     setVoorstel(instelling?.voorstel ?? {})
     setPg(instelling?.prijsgroep ?? null)
+    setPlattegrond(instelling?.plattegrond ?? null)
     setVersie((v) => v + 1)
   }
 
@@ -99,8 +111,27 @@ export default function KeuzemoduleBeheer({
     setBezig('Uitdraai lezen…')
     try {
       const { leesUitdraai } = await import('@/lib/keuzemodule/winnerflex-browser')
-      const { uitdraai, tekening, plaatjes } = await leesUitdraai(bron, tekenBron || null)
+      // Een bovenaanzicht als afbeelding wordt niet gelezen maar opgeslagen;
+      // de kasten zet je er daarna zelf op (zie "Kasten en plattegrond").
+      const tekenAfbeelding = isAfbeelding(tekenBron) ? tekenBron : null
+      const { uitdraai, tekening, plaatjes } = await leesUitdraai(bron, tekenAfbeelding ? null : tekenBron || null)
       if (!uitdraai.kasten.length) throw new Error('Geen kasten gevonden in deze uitdraai. Is het een Winner Flex-offerte of -order?')
+
+      let afbeeldingPlattegrond: Plattegrond | null = null
+      if (tekenAfbeelding) {
+        setBezig('Bovenaanzicht opslaan…')
+        const maat = await createImageBitmap(tekenAfbeelding)
+        const ext = tekenAfbeelding.name.split('.').pop()?.toLowerCase() || 'png'
+        const pad = `${projectId}/keuzemodule/${new Date().getTime()}-bovenaanzicht.${ext}`
+        const { error } = await supabase.storage.from('project-documenten').upload(pad, tekenAfbeelding, { contentType: tekenAfbeelding.type })
+        if (error) throw new Error(`Bovenaanzicht opslaan mislukt: ${error.message}`)
+        afbeeldingPlattegrond = {
+          kader: [0, 0, maat.width, maat.height],
+          muren: [],
+          afbeelding: supabase.storage.from('project-documenten').getPublicUrl(pad).data.publicUrl,
+        }
+        maat.close()
+      }
 
       // Kastafbeeldingen (alleen uit een elementenlijst) naar de afgeschermde
       // bucket; elke keer een nieuwe naam, zodat er niets overschreven wordt.
@@ -131,7 +162,7 @@ export default function KeuzemoduleBeheer({
         prijsgroep,
         voorstel: nieuwVoorstel,
         // Geen tekening gevonden: de vorige plattegrond blijft staan.
-        plattegrond: tekening?.plattegrond ?? instelling?.plattegrond ?? null,
+        plattegrond: afbeeldingPlattegrond ?? tekening?.plattegrond ?? instelling?.plattegrond ?? null,
         ronde: huidigeRonde,
         updated_at: new Date().toISOString(),
       })
@@ -152,9 +183,10 @@ export default function KeuzemoduleBeheer({
           soort: k.soort,
           breedte: k.breedte,
           wand: oud?.wand ?? null,
-          vak: tekening ? tekening.vakken[k.positie] ?? null : oud?.vak ?? null,
+          // Nieuw bovenaanzicht als afbeelding: de kasten opnieuw plaatsen.
+          vak: tekening ? tekening.vakken[k.positie] ?? null : afbeeldingPlattegrond ? null : oud?.vak ?? null,
           inbegrepen: k.inbegrepen,
-          data: { ...oud?.data, naam: oud?.code === k.code && oud.data?.naam ? oud.data.naam : k.naam, apparaat: k.apparaat ?? undefined, uitvoering: k.uitvoering ?? undefined, afbeelding: afbeeldingen[k.positie] ?? (oud?.code === k.code ? oud.data?.afbeelding : undefined) },
+          data: { ...oud?.data, naam: oud?.code === k.code && oud.data?.naam ? oud.data.naam : k.naam, apparaat: k.apparaat ?? undefined, uitvoering: k.uitvoering ?? undefined, maten: k.maten, afbeelding: afbeeldingen[k.positie] ?? (oud?.code === k.code ? oud.data?.afbeelding : undefined) },
           zichtbaar: oud?.zichtbaar ?? true,
           volgorde: i,
         }
@@ -177,7 +209,9 @@ export default function KeuzemoduleBeheer({
 
       const missend = uitdraai.kasten.filter((k) => !tekening?.vakken[k.positie]).map((k) => k.positie)
       setMelding(
-        !tekening
+        afbeeldingPlattegrond
+          ? `${uitdraai.kasten.length} kasten ingelezen en het bovenaanzicht opgeslagen. Zet de kasten erop bij "Kasten en plattegrond": kies Plaatsen en klik op de plek in de afbeelding.`
+          : !tekening
           ? `${uitdraai.kasten.length} kasten ingelezen. Geen bovenaanzicht met positienummers gevonden${instelling?.plattegrond ? '; de vorige plattegrond blijft staan' : ''}.`
           : `${uitdraai.kasten.length} kasten ingelezen, ${uitdraai.kasten.length - missend.length} op de plattegrond.` +
               (missend.length ? ` Niet op de tekening: ${missend.join(', ')} (de klant ziet die als knop onder de plattegrond).` : '')
@@ -227,6 +261,19 @@ export default function KeuzemoduleBeheer({
     else router.refresh()
   }
 
+  async function bewaarPlattegrond(p: Plattegrond) {
+    setPlattegrond(p)
+    const { error } = await supabase.from('finka_keuzemodule').update({ plattegrond: p }).eq('project_id', projectId)
+    if (error) setFout(error.message)
+  }
+
+  // Na het plaatsen door naar de volgende kast die nog geen plek heeft.
+  function volgendeNa(id: string) {
+    const volgende = lokaleKasten.find((k) => k.id !== id && !k.vak && k.zichtbaar)
+    setPlaatsId(volgende?.id ?? null)
+    setSelId(volgende?.id ?? id)
+  }
+
   async function bewaarKast(id: string, patch: Partial<KeuzemoduleKast>) {
     setLokaleKasten((ks) => ks.map((k) => (k.id === id ? { ...k, ...patch } : k)))
     const { error } = await supabase.from('finka_keuzemodule_kasten').update(patch).eq('id', id)
@@ -254,7 +301,7 @@ export default function KeuzemoduleBeheer({
   const wanden = [...new Set(lokaleKasten.map((k) => k.wand).filter(Boolean))] as string[]
 
   return (
-    <div className="space-y-6 max-w-5xl">
+    <div className="space-y-6">
       {!catalogusTitel && (
         <p className="text-sm text-amber-800 bg-amber-50 border border-amber-100 rounded-lg px-4 py-2.5">
           Er is nog geen catalogus ingelezen. Doe dat eerst onder Instellingen → Catalogus; zonder catalogus kan de
@@ -297,7 +344,8 @@ export default function KeuzemoduleBeheer({
         <h2 className="text-sm font-medium text-[#1C1B19]">Ontwerp inlezen uit Winner Flex</h2>
         <p className="text-sm text-[#6B6560]">
           Kasten, model, binnenkleur en greep komen uit de elementenlijst (daaruit ook de kastafbeeldingen); de
-          getekende plattegrond uit het bovenaanzicht met positienummers. Opnieuw inlezen werkt kasten per positie bij; wand en aanpassingen blijven staan.
+          getekende plattegrond uit het bovenaanzicht met positienummers. Is het bovenaanzicht een afbeelding (PNG/JPG), dan wordt die de
+          plattegrond en zet je de kasten er zelf op. Opnieuw inlezen werkt kasten per positie bij; wand en aanpassingen blijven staan.
           {instelling?.bron_naam ? ` Laatst ingelezen: ${instelling.bron_naam}.` : ''}
         </p>
         <div className="grid sm:grid-cols-2 gap-3 text-sm">
@@ -310,12 +358,13 @@ export default function KeuzemoduleBeheer({
             disabled={!!bezig}
           />
           <BronKiezer
-            label="Bovenaanzicht met positienummers"
+            label="Bovenaanzicht met positienummers (of als afbeelding)"
             waarde={tekenBron}
             onChange={setTekenBron}
             bronnen={bronnen}
             leeg="Zit in de artikellijst-PDF"
             disabled={!!bezig}
+            afbeelding
           />
         </div>
         <Button size="sm" disabled={!!bezig || !bron} onClick={inlezen}>
@@ -435,10 +484,13 @@ export default function KeuzemoduleBeheer({
                     <tr key={`${k.id}-${versie}`} id={`kast-${k.id}`} className={`align-top ${selId === k.id ? 'bg-[#EEF4F1]' : ''}`}>
                       <td className="py-2 pr-2 font-medium">
                         {k.positie}
-                        {k.data?.afbeelding && (
+                        {k.data?.afbeelding ? (
                           // eslint-disable-next-line @next/next/no-img-element -- afgeschermd bestand via /api/bestand
                           <img src={fileHref(k.data.afbeelding)} alt="" className="mt-1 w-12 h-12 object-contain" />
-                        )}
+                        ) : catalogusTekeningen[k.code] ? (
+                          // eslint-disable-next-line @next/next/no-img-element -- publieke catalogustekening
+                          <img src={catalogusTekeningen[k.code]} alt="" title="Tekening uit de catalogus" className="mt-1 w-12 h-12 object-contain" />
+                        ) : null}
                       </td>
                       <td className="py-2 pr-2 space-y-1 min-w-[220px]">
                         <input className={veld} defaultValue={k.data?.naam ?? ''} onBlur={(e) => e.target.value !== (k.data?.naam ?? '') && bewaarKast(k.id, { data: { ...k.data, naam: e.target.value } })} />
@@ -482,18 +534,81 @@ export default function KeuzemoduleBeheer({
                         <input type="checkbox" checked={k.zichtbaar} onChange={(e) => bewaarKast(k.id, { zichtbaar: e.target.checked })} aria-label={`Kast ${k.positie} tonen`} />
                       </td>
                       <td className="py-2 text-xs">
-                        {k.vak ? <Check size={14} className="text-[#2F5D50]" aria-label="Op de tekening" /> : <span className="text-[#9A948D]">niet gevonden</span>}
+                        {plattegrond?.afbeelding ? (
+                          <span className="flex flex-col items-start gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => { setPlaatsId(plaatsId === k.id ? null : k.id); setMuurModus(false); setSelId(k.id) }}
+                              className={`underline underline-offset-2 ${plaatsId === k.id ? 'text-[#2F5D50] font-medium' : 'text-[#1C1B19]'}`}
+                            >
+                              {plaatsId === k.id ? 'Teken op de afbeelding…' : k.vak ? 'Opnieuw tekenen' : 'Tekenen'}
+                            </button>
+                            {k.vak && !k.vak.punt && (
+                              <select
+                                value={k.vak.front ?? ''}
+                                onChange={(e) => bewaarKast(k.id, { vak: { ...k.vak!, front: (e.target.value || null) as Front | null } })}
+                                aria-label={`Voorkant van kast ${k.positie}`}
+                                className="rounded border border-[#DDD8D2] bg-white px-1 py-0.5"
+                              >
+                                <option value="up">voorkant boven</option>
+                                <option value="down">voorkant onder</option>
+                                <option value="left">voorkant links</option>
+                                <option value="right">voorkant rechts</option>
+                              </select>
+                            )}
+                            {k.vak && (
+                              <button type="button" onClick={() => bewaarKast(k.id, { vak: null })} className="text-[#9A948D] hover:text-red-600">
+                                weghalen
+                              </button>
+                            )}
+                          </span>
+                        ) : k.vak ? <Check size={14} className="text-[#2F5D50]" aria-label="Op de tekening" /> : <span className="text-[#9A948D]">niet gevonden</span>}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <div>
-              {instelling?.plattegrond && opTekening.length > 0 ? (
+            {/* Blijft in beeld tijdens het scrollen door de kastenlijst. */}
+            <div className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
+              {plattegrond && (opTekening.length > 0 || plattegrond.afbeelding) ? (
                 <div className="rounded-lg border border-[#DDD8D2] overflow-hidden">
+                  {plattegrond.afbeelding && (
+                    <div className="px-3 py-2 text-xs text-[#6B6560] bg-[#FAF8F5] border-b border-[#EFEBE6] space-y-1.5">
+                      <p>
+                        {muurModus
+                          ? 'Sleep een rechthoek over elke muur. Klaar? Klik nog eens op "Muren tekenen".'
+                          : plaatsId
+                            ? `Sleep een rechthoek over kast ${lokaleKasten.find((k) => k.id === plaatsId)?.positie ?? ''} (of klik voor alleen een nummer).`
+                            : 'Teken de muren en per kast een rechthoek ("Tekenen" in de lijst); dan zien de klant en de offerte een rustige lijnentekening in plaats van de afbeelding.'}
+                      </p>
+                      <div className="flex flex-wrap gap-3">
+                        <button type="button" onClick={() => { setMuurModus(!muurModus); setPlaatsId(null) }} className={`underline underline-offset-2 ${muurModus ? 'text-[#2F5D50] font-medium' : 'text-[#1C1B19]'}`}>
+                          {muurModus ? 'Klaar met muren' : 'Muren tekenen'}
+                        </button>
+                        {plattegrond.muren.length > 0 && (
+                          <button type="button" onClick={() => bewaarPlattegrond({ ...plattegrond, muren: plattegrond.muren.slice(0, -1) })} className="underline underline-offset-2 text-[#1C1B19]">
+                            Laatste muur weghalen
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <PlattegrondTekening
-                    plattegrond={instelling.plattegrond}
+                    plattegrond={plattegrond.afbeelding ? { ...plattegrond, afbeelding: fileHref(plattegrond.afbeelding) } : plattegrond}
+                    onderlegger
+                    onPlaats={plaatsId && !muurModus ? async (x, y) => {
+                      const id = plaatsId
+                      await bewaarKast(id, { vak: puntVak(x, y) })
+                      volgendeNa(id)
+                    } : undefined}
+                    onTeken={muurModus ? (r) => bewaarPlattegrond({ ...plattegrond, muren: [...plattegrond.muren, muurPad(r)] })
+                      : plaatsId ? async (r) => {
+                        const id = plaatsId
+                        const kast = lokaleKasten.find((k) => k.id === id)
+                        await bewaarKast(id, { vak: getekendVak(r, plattegrond.kader, kast?.soort === 'wand', plattegrond.muren) })
+                        volgendeNa(id)
+                      } : undefined}
                     titel="Plattegrond"
                     kasten={opTekening.map((k) => ({ id: k.id, positie: k.positie, vak: k.vak!, label: `Kast ${k.positie}, ${k.data?.naam ?? k.code}` }))}
                     kleur={(t) => (t.id === selId ? { bg: '#EEF4F1', border: '#2F5D50', ink: '#1E1D1B' } : { bg: '#FFFFFF', border: '#8A8780', ink: '#1E1D1B' })}
@@ -502,6 +617,8 @@ export default function KeuzemoduleBeheer({
                       setSelId(id)
                       document.getElementById(`kast-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
                     }}
+                    // Rondje verslepen naar een nieuwe plek (bovenaanzicht als afbeelding).
+                    onVerplaats={plattegrond.afbeelding && !muurModus ? (id, x, y) => bewaarKast(id, { vak: puntVak(x, y) }) : undefined}
                   />
                 </div>
               ) : (
@@ -739,7 +856,7 @@ function InOntwerp({ kast, onChange }: { kast: KeuzemoduleKast; onChange: (inbeg
 // Kiest een PDF: een bijlage bij de Kasten-opties van de offerte, of een
 // bestand van de computer.
 function BronKiezer({
-  label, waarde, onChange, bronnen, leeg, disabled,
+  label, waarde, onChange, bronnen, leeg, disabled, afbeelding = false,
 }: {
   label: string
   waarde: string | File
@@ -747,6 +864,8 @@ function BronKiezer({
   bronnen: UitdraaiBron[]
   leeg: string | null
   disabled: boolean
+  // Ook een afbeelding (PNG/JPG) toestaan: voor het bovenaanzicht.
+  afbeelding?: boolean
 }) {
   const bestand = typeof waarde === 'string' ? null : waarde
   return (
@@ -763,8 +882,8 @@ function BronKiezer({
         {bestand && <option value="__bestand">{bestand.name}</option>}
       </select>
       <label className="inline-block text-xs text-[#1C1B19] underline underline-offset-2 cursor-pointer">
-        andere PDF kiezen
-        <input type="file" accept="application/pdf" className="hidden" disabled={disabled} onChange={(e) => { const f = e.target.files?.[0]; if (f) onChange(f) }} />
+        {afbeelding ? 'andere PDF of afbeelding kiezen' : 'andere PDF kiezen'}
+        <input type="file" accept={afbeelding ? 'application/pdf,image/png,image/jpeg,image/webp' : 'application/pdf'} className="hidden" disabled={disabled} onChange={(e) => { const f = e.target.files?.[0]; if (f) onChange(f) }} />
       </label>
     </div>
   )

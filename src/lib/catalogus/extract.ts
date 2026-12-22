@@ -124,10 +124,51 @@ export async function leesCatalogus(
 // Knipt de stalen uit; per pagina één keer renderen.
 const SCALE = 3
 
+// Witrand om een vectortekening heen wegknippen (kasttekeningen: het vak is
+// ruim genomen, de tekening zelf is kleiner).
+function bijsnijden(knip: HTMLCanvasElement): HTMLCanvasElement {
+  const ctx = knip.getContext('2d')!
+  const { data, width, height } = ctx.getImageData(0, 0, knip.width, knip.height)
+  const donker = (x: number, y: number) => {
+    const i = (y * width + x) * 4
+    return data[i] < 235 || data[i + 1] < 235 || data[i + 2] < 235
+  }
+  // Tabellijnen die over (bijna) de hele breedte lopen horen niet bij de
+  // tekening.
+  const lijn = new Set<number>()
+  for (let y = 0; y < height; y++) {
+    let n = 0
+    for (let x = 0; x < width; x++) if (donker(x, y)) n++
+    if (n > width * 0.85) lijn.add(y)
+  }
+  let x1 = width, y1 = height, x2 = -1, y2 = -1
+  for (let y = 0; y < height; y++) {
+    if (lijn.has(y)) continue
+    for (let x = 0; x < width; x++) {
+      if (donker(x, y)) {
+        if (x < x1) x1 = x
+        if (x > x2) x2 = x
+        if (y < y1) y1 = y
+        if (y > y2) y2 = y
+      }
+    }
+  }
+  if (x2 < 0) return knip
+  const rand = 8
+  x1 = Math.max(0, x1 - rand); y1 = Math.max(0, y1 - rand)
+  x2 = Math.min(width - 1, x2 + rand); y2 = Math.min(height - 1, y2 + rand)
+  const uit = document.createElement('canvas')
+  uit.width = x2 - x1 + 1
+  uit.height = y2 - y1 + 1
+  uit.getContext('2d')!.drawImage(knip, x1, y1, uit.width, uit.height, 0, 0, uit.width, uit.height)
+  return uit
+}
+
 export async function knipStalen(
   pdf: PdfDocument,
   refs: ImageRef[],
-  onVoortgang: (v: Voortgang) => void
+  onVoortgang: (v: Voortgang) => void,
+  { stap = 'Stalen uitknippen', bijsnijden: snijBij = false } = {}
 ): Promise<Map<ImageRef, Blob>> {
   const out = new Map<ImageRef, Blob>()
   const perPagina = new Map<number, ImageRef[]>()
@@ -152,12 +193,13 @@ export async function knipStalen(
       knip.width = w
       knip.height = h
       knip.getContext('2d')!.drawImage(canvas, Math.round(b.x * SCALE), Math.round(b.y * SCALE), w, h, 0, 0, w, h)
-      const blob = await new Promise<Blob | null>((resolve) => knip.toBlob(resolve, 'image/webp', 0.85))
+      const klaarKnip = snijBij ? bijsnijden(knip) : knip
+      const blob = await new Promise<Blob | null>((resolve) => klaarKnip.toBlob(resolve, 'image/webp', 0.85))
       if (blob) out.set(ref, blob)
       klaar++
     }
     page.cleanup()
-    onVoortgang({ stap: 'Stalen uitknippen', klaar, totaal: refs.length })
+    onVoortgang({ stap, klaar, totaal: refs.length })
   }
   return out
 }

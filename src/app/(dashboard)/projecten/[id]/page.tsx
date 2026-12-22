@@ -33,6 +33,8 @@ import { leadTimeDays, RETIRED_MILESTONE_KEY } from '@/lib/planning'
 import { formatProjectDate, isOnHold, onHoldDays, projectDates, projectPhaseRows } from '@/lib/project-dates'
 import { DEFAULT_TEXTS } from '@/lib/default-texts'
 import { standardDocumentsFor, termsReferenceDate } from '@/lib/standard-documents'
+import { laadKeukenindelingVoorOfferte } from '@/lib/offerte-keukenindeling'
+import type { Keukenindeling } from '@/lib/offerte-kasten'
 
 export default async function ProjectDetailPage({
   params,
@@ -358,6 +360,7 @@ export default async function ProjectDetailPage({
   let configuratorScenarios: ConfiguratorScenario[] = []
   let offerteDefaultTexts: DefaultTexts = DEFAULT_TEXTS
   let quoteTextSnippets: QuoteTextSnippet[] = []
+  let keukenindeling: Keukenindeling | null = null
   if (tab === 'offerte' || tab === 'configurator') {
     const [{ data: quoteData }, { data: applianceData }, { data: ratesData }, { data: werkbladRatesData }] = await Promise.all([
       supabase
@@ -385,6 +388,7 @@ export default async function ProjectDetailPage({
         supabase.from('finka_quote_text_snippets').select('*').order('sort_order'),
       ])
       quoteTextSnippets = (snippetsData ?? []) as QuoteTextSnippet[]
+      keukenindeling = await laadKeukenindelingVoorOfferte(id)
       quoteItems = (itemsData ?? []) as QuoteItem[]
       quoteDownloads = (downloadsData ?? []) as unknown as QuoteDownloadMeta[]
       // Merge i.p.v. harde ?? fallback: als de rij bestaat maar een nieuw
@@ -403,8 +407,9 @@ export default async function ProjectDetailPage({
     }
   }
 
+  // Keukenindeling: veel kolommen naast de plattegrond, dus breder.
   return (
-    <div className="p-4 md:p-8 max-w-7xl">
+    <div className={`p-4 md:p-8 ${tab === 'keuzemodule' ? 'max-w-[1800px]' : 'max-w-7xl'}`}>
       <Link href="/projecten" className="flex items-center gap-1.5 text-sm text-[#6B6560] hover:text-[#1C1B19] mb-6">
         <ArrowLeft size={14} />
         Terug naar projecten
@@ -507,7 +512,7 @@ export default async function ProjectDetailPage({
           appliances={appliances}
         />
       ) : tab === 'offerte' ? (
-        <QuoteEditor projectId={id} quote={quote} items={quoteItems} downloads={quoteDownloads} appliances={appliances} defaultTexts={offerteDefaultTexts} textSnippets={quoteTextSnippets} />
+        <QuoteEditor projectId={id} quote={quote} items={quoteItems} downloads={quoteDownloads} appliances={appliances} defaultTexts={offerteDefaultTexts} textSnippets={quoteTextSnippets} keukenindeling={keukenindeling} />
       ) : tab === 'financieel' ? (
         <FinancieelTab
           items={financialItems}

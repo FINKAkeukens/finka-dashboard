@@ -31,8 +31,12 @@ export function catalogusNaarItems(c: Catalogus, staalUrl: (ref: ImageRef | null
       data: { soort: x.soort, boorafstand: x.boorafstand, lengte: x.lengte },
       afbeelding_url: staalUrl(x.img, 'greep', x.code),
     })),
-    ...c.modellen.map((x) => ({ soort: 'model' as const, code: x.naam, naam: x.naam, prijzen: null, data: { pg: x.pg }, afbeelding_url: null })),
-    ...c.kasten.map((x) => ({ soort: 'kast' as const, code: x.code, naam: null, prijzen: x.prijzen, data: {}, afbeelding_url: null })),
+    ...c.modellen.map((x) => ({ soort: 'model' as const, code: x.naam, naam: x.naam, prijzen: null, data: { pg: x.pg }, afbeelding_url: staalUrl(x.img, 'model', x.naam) })),
+    ...c.kasten.map((x) => ({
+      soort: 'kast' as const, code: x.code, naam: null, prijzen: x.prijzen, data: {},
+      // Alle kasten uit één groep delen dezelfde tekening (zelfde ImageRef).
+      afbeelding_url: x.blok !== null && c.kastBlokken[x.blok] ? staalUrl(c.kastBlokken[x.blok], 'kast', `blok-${x.blok}`) : null,
+    })),
     ...c.accessoires.map((x) => ({ soort: 'accessoire' as const, code: x.code, naam: x.naam, prijzen: x.prijs, data: {}, afbeelding_url: null })),
   ]
 }
