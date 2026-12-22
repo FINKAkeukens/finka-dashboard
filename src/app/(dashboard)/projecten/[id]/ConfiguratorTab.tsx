@@ -19,8 +19,7 @@ import {
   QuoteCustomerCategory,
   QuoteItemType,
   WerkbladOptionData,
-  WerkbladRates,
-} from '@/lib/types'
+  WerkbladRates, QuoteCustomerSection } from '@/lib/types'
 import { DEFAULT_WERKBLAD_RATES } from '@/lib/werkblad-calc'
 import { computeEurolineTotals, DEFAULT_EUROLINE_INPUTS, DEFAULT_EUROLINE_RATES, EUROLINE_CUSTOM_RATE_CATEGORIES, EUROLINE_OWN_COST_KEYS } from '@/lib/euroline-calc'
 import { applianceCustomerText, applyEurolineExtra, patchCostRow, replaceCategoryLines, withDefaultCostRows } from '@/lib/configurator'
@@ -204,7 +203,27 @@ export default function ConfiguratorTab({
   // in finka_quote_items (zodat de downloadgeschiedenis/diff-functie in
   // Offerte kloppend blijft). Werkt rechtstreeks op de database: Configurator
   // en Offerte zijn twee losse pagina's, geen gedeelde React-state.
-  async function applyScenario(scenario: ConfiguratorScenario) {
+  // Hoeveel tekstregels de offerte nu per onderdeel heeft, voor de keuze
+  // welke teksten "Toepassen op Offerte" mag overschrijven.
+  async function offerteRegels(): Promise<Partial<Record<ConfiguratorSection, number>>> {
+    if (!quote) return {}
+    const { data } = await supabase.from('finka_quotes').select('customer_sections').eq('id', quote.id).single()
+    const secties = (Array.isArray(data?.customer_sections) ? data.customer_sections : []) as QuoteCustomerSection[]
+    const uit: Partial<Record<ConfiguratorSection, number>> = {}
+    for (const s of secties) {
+      if (s.category === 'overig') continue
+      const n = s.lines.filter((l) => l.text.trim()).length
+      uit[s.category as ConfiguratorSection] = (uit[s.category as ConfiguratorSection] ?? 0) + n
+    }
+    return uit
+  }
+
+  // tekstVoor: van welke onderdelen de tekst in de offerte overschreven
+  // wordt. De prijzen (kostprijs-opbouw) en de apparatuur-/accessoireregels
+  // in de offerte worden altijd bijgewerkt; de klantteksten alleen waar
+  // gekozen, zodat aanpassingen in de offerte niet ongemerkt verdwijnen.
+  async function applyScenario(scenario: ConfiguratorScenario, tekstVoor: ConfiguratorSection[]) {
+    const tekst = new Set(tekstVoor)
     if (!quote) return
     setApplyingIds((prev) => new Set(prev).add(scenario.id))
     setApplyErrors((prev) => ({ ...prev, [scenario.id]: '' }))
@@ -233,17 +252,17 @@ export default function ConfiguratorTab({
       if (kasten) {
         const d = kasten.data as KastenOptionData
         costBreakdown = patchCostRow(costBreakdown, 'keukenkastjes', kasten.cost_total)
-        customerSections = replaceCategoryLines(customerSections, 'kasten', 'Kasten', d.summary_lines ?? [])
+        if (tekst.has('kasten')) customerSections = replaceCategoryLines(customerSections, 'kasten', 'Kasten', d.summary_lines ?? [])
       }
       if (werkblad) {
         const d = werkblad.data as WerkbladOptionData
         costBreakdown = patchCostRow(costBreakdown, 'werkblad', werkblad.cost_total)
-        customerSections = replaceCategoryLines(customerSections, 'werkblad', 'Werkblad', d.summary_lines ?? [])
+        if (tekst.has('werkblad')) customerSections = replaceCategoryLines(customerSections, 'werkblad', 'Werkblad', d.summary_lines ?? [])
       }
       if (maatwerk) {
         const d = maatwerk.data as Partial<MaatwerkOptionData>
         costBreakdown = patchCostRow(costBreakdown, 'maatwerk', maatwerk.cost_total)
-        customerSections = replaceCategoryLines(customerSections, 'maatwerk', 'Maatwerk', d.summary_lines ?? [])
+        if (tekst.has('maatwerk')) customerSections = replaceCategoryLines(customerSections, 'maatwerk', 'Maatwerk', d.summary_lines ?? [])
       }
       if (opslag) {
         // Optie nog nooit aangeraakt (data === {}) → val terug op de
@@ -288,7 +307,9 @@ export default function ConfiguratorTab({
             return i.brand && i.model ? `${i.brand} ${i.model}` : i.description
           })
           .filter((text): text is string => !!text)
-        customerSections = replaceCategoryLines(customerSections, sectionSpec.category, sectionSpec.title, [...itemLines, ...(d.summary_lines ?? [])])
+        if (tekst.has(sectionSpec.category as ConfiguratorSection)) {
+          customerSections = replaceCategoryLines(customerSections, sectionSpec.category, sectionSpec.title, [...itemLines, ...(d.summary_lines ?? [])])
+        }
         itemsToReplace.push({ itemType: sectionSpec.itemType, items })
       }
 
@@ -491,7 +512,8 @@ export default function ConfiguratorTab({
                 onSelectOption={(section, optionId) => updateScenario(scenario.id, { [SCENARIO_FIELD_BY_SECTION[section]]: optionId })}
                 onRename={(name) => updateScenario(scenario.id, { name })}
                 onDelete={() => deleteScenario(scenario.id)}
-                onApply={() => applyScenario(scenario)}
+                onApply={(tekstVoor) => applyScenario(scenario, tekstVoor)}
+                laadOfferteRegels={offerteRegels}
                 canDelete={scenarios.length > 1}
                 applying={applyingIds.has(scenario.id)}
                 applied={appliedIds.has(scenario.id)}

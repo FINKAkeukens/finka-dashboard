@@ -10,6 +10,9 @@ import { Trash2 } from 'lucide-react'
 
 const SECTIONS: ConfiguratorSection[] = ['kasten', 'apparatuur', 'accessoires', 'werkblad', 'maatwerk', 'opslag']
 
+// Onderdelen met een klanttekst in de offerte (opslag heeft er geen).
+const TEKST_SECTIONS: ConfiguratorSection[] = ['kasten', 'apparatuur', 'accessoires', 'werkblad', 'maatwerk']
+
 const SECTION_LABELS: Record<ConfiguratorSection, string> = {
   kasten: 'Kasten',
   apparatuur: 'Apparatuur',
@@ -41,6 +44,7 @@ export default function ScenarioCard({
   onRename,
   onDelete,
   onApply,
+  laadOfferteRegels,
   canDelete,
   applying,
   applied,
@@ -54,7 +58,9 @@ export default function ScenarioCard({
   onSelectOption: (section: ConfiguratorSection, optionId: string | null) => void
   onRename: (name: string) => void
   onDelete: () => void
-  onApply: () => void
+  // tekstVoor: onderdelen waarvan de tekst in de offerte overschreven wordt.
+  onApply: (tekstVoor: ConfiguratorSection[]) => void
+  laadOfferteRegels: () => Promise<Partial<Record<ConfiguratorSection, number>>>
   canDelete: boolean
   applying: boolean
   applied: boolean
@@ -67,6 +73,8 @@ export default function ScenarioCard({
   eurolineRates: EurolineRates
 }) {
   const [editingName, setEditingName] = useState(false)
+  // Keuze welke teksten overschreven worden (open na "Toepassen op Offerte").
+  const [kiezen, setKiezen] = useState<{ regels: Partial<Record<ConfiguratorSection, number>>; tekstVoor: Set<ConfiguratorSection> } | null>(null)
 
   // Bewust op sectienaam i.p.v. op positie in SECTIONS: een sectie ertussen
   // zetten verschoof anders stilzwijgend de marges hieronder.
@@ -185,13 +193,70 @@ export default function ScenarioCard({
           )}
         </div>
         <div className="text-right shrink-0">
-          <Button onClick={onApply} disabled={applying}>
+          <Button
+            onClick={async () => {
+              const regels = await laadOfferteRegels()
+              // Standaard alleen onderdelen die in de offerte nog leeg zijn.
+              const tekstVoor = new Set(TEKST_SECTIONS.filter((s) => selectedBySection[s] && !regels[s]))
+              setKiezen({ regels, tekstVoor })
+            }}
+            disabled={applying || !!kiezen}
+          >
             {applying ? 'Toepassen...' : 'Toepassen op Offerte'}
           </Button>
           {applied && <p className="text-xs text-green-600 mt-1">Toegepast op Offerte</p>}
           {applyError && <p className="text-xs text-red-600 mt-1">{applyError}</p>}
         </div>
       </div>
+
+      {kiezen && (
+        <div className="rounded-lg border border-[#DDD8D2] bg-[#FAF8F5] p-4 space-y-3">
+          <div>
+            <p className="text-sm font-medium text-[#1C1B19]">Welke teksten in de offerte overschrijven?</p>
+            <p className="text-xs text-[#6B6560] mt-0.5">
+              De prijzen worden altijd bijgewerkt. Vink aan van welke onderdelen de klanttekst in de offerte vervangen wordt door de tekst uit de
+              Configurator. Niet aangevinkt = de tekst in de offerte (met je aanpassingen) blijft staan.
+            </p>
+          </div>
+          <div className="space-y-1.5">
+            {TEKST_SECTIONS.filter((s) => selectedBySection[s]).map((s) => {
+              const n = kiezen.regels[s] ?? 0
+              return (
+                <label key={s} className="flex items-center gap-2 text-sm text-[#1C1B19] cursor-pointer">
+                  <Checkbox
+                    checked={kiezen.tekstVoor.has(s)}
+                    onCheckedChange={(aan) => {
+                      const tekstVoor = new Set(kiezen.tekstVoor)
+                      if (aan) tekstVoor.add(s)
+                      else tekstVoor.delete(s)
+                      setKiezen({ ...kiezen, tekstVoor })
+                    }}
+                  />
+                  {SECTION_LABELS[s]}
+                  <span className={`text-xs ${n ? 'text-[#8A6A2E]' : 'text-[#9A948D]'}`}>
+                    {n ? `offerte heeft al ${n} regel${n === 1 ? '' : 's'}` : 'nog leeg in de offerte'}
+                  </span>
+                </label>
+              )
+            })}
+            {!TEKST_SECTIONS.some((s) => selectedBySection[s]) && (
+              <p className="text-xs text-[#9A948D]">Geen onderdelen met tekst gekozen; alleen de prijzen worden bijgewerkt.</p>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              onClick={() => {
+                onApply([...kiezen.tekstVoor])
+                setKiezen(null)
+              }}
+            >
+              Toepassen
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setKiezen(null)}>Annuleren</Button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
