@@ -80,8 +80,8 @@ export interface CatalogusModel {
 
 export interface CatalogusKast {
   code: string
-  // Prijs per prijsgroep 1 t/m 8.
-  prijzen: number[]
+  // Prijs per prijsgroep 1 t/m 8; null = in die prijsgroep niet leverbaar.
+  prijzen: (number | null)[]
   // Index in Catalogus.kastBlokken: de tekening van de groep bestelnummers
   // waar deze kast in staat.
   blok: number | null
@@ -401,7 +401,7 @@ function kastBlokkenOp(page: PdfPage) {
 }
 
 function parseKasten(pages: PdfPage[]): { kasten: CatalogusKast[]; blokken: ImageRef[] } {
-  const out = new Map<string, number[]>()
+  const out = new Map<string, (number | null)[]>()
   const blokVan = new Map<string, number>()
   const blokken: ImageRef[] = []
   for (const page of pages) {
@@ -420,10 +420,13 @@ function parseKasten(pages: PdfPage[]): { kasten: CatalogusKast[]; blokken: Imag
       for (let i = 0; i < toks.length; i++) {
         const t = toks[i]
         if (!KAST_CODE.test(t.s)) continue
-        const getallen: number[] = []
+        // "-" = in die prijsgroep niet leverbaar (bv. regalen): telt als
+        // lege prijs, anders viel de hele rij weg (en daarmee de tekening).
+        const getallen: (number | null)[] = []
         for (let j = i + 1; j < toks.length && getallen.length < 8; j++) {
           if (toks[j].x < t.x) continue
           if (isInt(toks[j].s)) getallen.push(Number(toks[j].s))
+          else if (getallen.length && /^[-–]$/.test(toks[j].s)) getallen.push(null)
           else if (getallen.length) break
         }
         if (getallen.length !== 8) continue

@@ -105,10 +105,17 @@ export function hoogteVanCode(code: string): number | null {
   return m ? Number(m[0]) * 130 : null
 }
 
+// Diepte uit het achtervoegsel van de code: -4 = 340, -5 = 455, -7 = 705 mm
+// (corpusdieptes uit de catalogus); zonder achtervoegsel de standaard 555.
+export function diepteVanCode(code: string): number | null {
+  const m = code.trim().replace(/\s+[RL]$/i, '').match(/-([457])$/)
+  return m ? { '4': 340, '5': 455, '7': 705 }[m[1] as '4' | '5' | '7'] : null
+}
+
 export function standaardMaten(kast: KeukenindelingKast): QuoteKastMaten {
   return {
     b: kast.maten?.b ?? (kast.breedte ? kast.breedte * 10 : null),
-    d: kast.maten?.d ?? (isBovenkast(kast) ? null : STANDAARD_DIEPTE),
+    d: kast.maten?.d ?? (isBovenkast(kast) ? null : diepteVanCode(kast.code) ?? STANDAARD_DIEPTE),
     h: kast.maten?.h ?? hoogteVanCode(kast.code),
   }
 }

@@ -183,7 +183,7 @@ export function parseWinnerFlex(pages: PdfPage[]): WinnerUitdraai {
       soort,
       breedte,
       naam: kastNaam(p.code, soort, breedte),
-      omschrijving: kastOmschrijving(p.code, soort, [...p.regels.slice(1), ...(subsPer.get(p.positie) ?? []).flatMap((s) => s.regels)]),
+      omschrijving: kastOmschrijving(p.code, soort, [...p.regels.slice(1), ...(subsPer.get(p.positie) ?? []).flatMap((s) => s.regels)], p.regels[0]),
       inbegrepen,
       uitvoering: (subsPer.get(p.positie) ?? [])
         .map((s) => s.code.match(/-\d?(EN|ES|QG)$/)?.[1] as Uitvoering | undefined)

@@ -7,7 +7,7 @@ export interface CatalogusItemInput {
   soort: CatalogusSoort
   code: string
   naam: string | null
-  prijzen: number | number[] | null
+  prijzen: number | (number | null)[] | null
   data: Record<string, unknown>
   afbeelding_url: string | null
 }

@@ -25,9 +25,10 @@ export function soortVanCode(code: string): KastSoort {
   if (/^D?U\d-\d{3}Z?AB/.test(c) || /ZAB\d/.test(c)) return 'afval'
   if (/^D?UK\d/.test(c)) return 'apparaat' // kookplaatkast
   if (/^G[A-Z]+\d/.test(c)) return 'apparaat' // GI/GO/GS/GE…: apparatenkasten en -fronten (G208 = greep)
-  if (/^D?U\d-\d{3}/.test(c)) return 'lade'
-  if (/^D?V\d/.test(c) && !/^VSL/.test(c)) return 'hoog'
-  if (/^D?H\d/.test(c)) return 'wand'
+  // Met één letter ertussen: regaal/open kasten (UR6-, VR13-060-025, HR3-).
+  if (/^D?U[A-Z]?\d-\d{3}/.test(c)) return 'lade'
+  if (/^D?V[A-Z]?\d/.test(c) && !/^D?VSL/.test(c)) return 'hoog'
+  if (/^D?H[A-Z]?\d/.test(c)) return 'wand'
   return 'overig'
 }
 
@@ -280,12 +281,14 @@ const LADE_OMSCHRIJVING: Record<string, string> = {
 export function kastNaam(code: string, soort: KastSoort, breedte: number | null): string {
   const b = breedte ? ` ${breedte} cm` : ''
   const c = code.toUpperCase()
+  // Regaal: open kast zonder deuren (VR13-060-025 = servieskast-regaal).
+  const open = /^D?[UVH]R\d/.test(c)
   switch (soort) {
-    case 'lade': return `Onderkast${b}`
+    case 'lade': return open ? `Open onderkast${b}` : `Onderkast${b}`
     case 'spoel': return `Spoelkast${b}`
     case 'afval': return `Afvalkast${b}`
-    case 'hoog': return `Hoge kast${b}`
-    case 'wand': return `Wandkast${b}`
+    case 'hoog': return open ? `Hoge open kast${b}` : `Hoge kast${b}`
+    case 'wand': return open ? `Open wandkast${b}` : `Wandkast${b}`
     case 'apparaat':
       if (/^GS/.test(c)) return `Vaatwasser${b}`
       if (/^D?UK/.test(c)) return `Kookplaatkast${b}`
@@ -312,7 +315,24 @@ const VERTALING: [RegExp, string][] = [
   [/(\d+) protection bottom plate/i, 'beschermende bodem'],
 ]
 
-export function kastOmschrijving(code: string, soort: KastSoort, regels: string[]): string {
+// kop: de eerste regel van de positie. In een Nederlandstalige uitdraai staat
+// daar de hele omschrijving ("Onderkast 1 korflade 1 binnenkorflade"); die
+// gebruiken we als de Engelse vertaling niets oplevert.
+export function kastOmschrijving(code: string, soort: KastSoort, regels: string[], kop?: string): string {
+  const uit = kastOmschrijvingEngels(code, soort, regels)
+  return uit || omschrijvingUitKop(kop)
+}
+
+// "Onderkast 2 korfladen 1 binnenbesteklade" → "2 korfladen, 1 binnenbesteklade";
+// "Servieskast-regaal 4 vaste legplanken" → "4 vaste legplanken".
+function omschrijvingUitKop(kop: string | undefined): string {
+  if (!kop) return ''
+  const delen = kop.match(/\d+\s+[^\d]+?(?=\s+\d+\s|$)/g)
+  if (!delen) return ''
+  return delen.map((d) => d.trim().replace(/[,;]+$/, '')).filter(Boolean).join(', ')
+}
+
+function kastOmschrijvingEngels(code: string, soort: KastSoort, regels: string[]): string {
   const lade = splitLadeCode(code)
   if (soort === 'lade' && lade) return LADE_OMSCHRIJVING[lade.variant] ?? ''
   if (soort === 'afval') {
