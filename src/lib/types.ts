@@ -1022,7 +1022,7 @@ export interface QuoteCustomerSection {
   // opzetkast, de kast waar hij op staat.
   // maatwerk: tekst "Maatwerk kast" i.p.v. de afbeelding; afwijkend: sterretje,
   // de echte indeling wijkt deels af van de afbeelding.
-  kasten?: Record<string, { maten?: QuoteKastMaten; op?: QuoteOpKasten; omschrijving?: string; maatwerk?: boolean; afwijkend?: boolean }>
+  kasten?: Record<string, { maten?: QuoteKastMaten; op?: QuoteOpKasten; naam?: string; omschrijving?: string; maatwerk?: boolean; afwijkend?: boolean }>
   // Kasten die niet in de keukenindeling staan (bv. een hangkast).
   extra_kasten?: QuoteExtraKast[]
 }

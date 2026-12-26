@@ -134,7 +134,7 @@ export function offerteKasten(ki: Keukenindeling, section: QuoteCustomerSection)
     return {
       key: k.id,
       positie: k.positie,
-      naam: naamZonderBreedte(k.naam),
+      naam: eigen?.naam ?? naamZonderBreedte(k.naam),
       omschrijving: eigen?.omschrijving ?? k.omschrijving,
       afbeelding: k.afbeelding,
       boven,

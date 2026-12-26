@@ -63,7 +63,8 @@ export default function OokInbegrepenEditor({
   const pasAan = (index: number, veld: 'aantal' | 'tekst' | 'l' | 'b' | 'd', waarde: string) => {
     const line = lines[index]
     const r = regelVan(line)
-    const basis: QuoteCustomerLine = { ...line, gesplitst: true, text: r.tekst, aantal: r.aantal, maten: { l: r.l, b: r.b, d: r.d } }
+    // Gesplitst: tekst zoals getypt laten (regelVan trimt, dan kan er geen spatie achteraan).
+    const basis: QuoteCustomerLine = { ...line, gesplitst: true, text: line.gesplitst ? line.text : r.tekst, aantal: r.aantal, maten: { l: r.l, b: r.b, d: r.d } }
     const nieuw =
       veld === 'tekst' ? { ...basis, text: waarde }
       : veld === 'aantal' ? { ...basis, aantal: waarde.replace(/\D/g, '') || null }
@@ -181,7 +182,7 @@ export default function OokInbegrepenEditor({
                       />
                       <input value={m.aantal ?? ''} onChange={(e) => pasAan(r.index, 'aantal', e.target.value)} placeholder="—" aria-label="Aantal"
                         inputMode="numeric" className={`${VELD} text-right font-semibold text-[#8A6A2E] ${uit ? 'line-through opacity-60' : ''}`} />
-                      <input value={m.tekst} onChange={(e) => pasAan(r.index, 'tekst', e.target.value)} placeholder="Omschrijving" aria-label="Omschrijving"
+                      <input value={r.line.gesplitst ? r.line.text : m.tekst} onChange={(e) => pasAan(r.index, 'tekst', e.target.value)} placeholder="Omschrijving" aria-label="Omschrijving"
                         className={`${VELD} ${uit ? 'line-through text-[#9A948D]' : 'text-[#1C1B19]'}`} />
                       {(['l', 'b', 'd'] as const).map((veld) => (
                         <input key={veld} value={m[veld] ?? ''} onChange={(e) => pasAan(r.index, veld, e.target.value)} aria-label={veld.toUpperCase()}

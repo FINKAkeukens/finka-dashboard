@@ -99,7 +99,7 @@ export default function KastenKeukenindelingEditor({
     }
     if (nieuw.length) zetAfbeeldingen(i, [...regelAfbeeldingen(heleKeuken[i], standaardRegel(ki, heleKeuken[i])), ...nieuw])
   }
-  const zetKast = (id: string, patch: { maten?: QuoteKastMaten; op?: QuoteOpKasten; omschrijving?: string; maatwerk?: boolean; afwijkend?: boolean }) =>
+  const zetKast = (id: string, patch: { maten?: QuoteKastMaten; op?: QuoteOpKasten; naam?: string; omschrijving?: string; maatwerk?: boolean; afwijkend?: boolean }) =>
     onChange({ kasten: { ...section.kasten, [id]: { ...section.kasten?.[id], ...patch } } })
   const zetExtra = (id: string, patch: Partial<QuoteExtraKast>) =>
     onChange({ extra_kasten: (section.extra_kasten ?? []).map((k) => (k.id === id ? { ...k, ...patch } : k)) })
@@ -299,7 +299,27 @@ export default function KastenKeukenindelingEditor({
                       </>
                     ) : (
                       <>
-                        <span className="w-[150px] text-sm font-medium text-[#1C1B19]">{naamZonderBreedte(k.naam)}</span>
+                        <input
+                          value={k.naam}
+                          onChange={(e) => zetKast(k.key, { naam: e.target.value })}
+                          placeholder="Titel"
+                          aria-label={`Titel van kast ${k.positie}`}
+                          className={`${INPUT} w-[150px] font-medium`}
+                        />
+                        {indelingKast && section.kasten?.[k.key]?.naam !== undefined && section.kasten[k.key].naam !== naamZonderBreedte(indelingKast.naam) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const rest = { ...section.kasten?.[k.key] }
+                              delete rest.naam
+                              onChange({ kasten: { ...section.kasten, [k.key]: rest } })
+                            }}
+                            title={`Terugzetten naar de keukenindeling: ${naamZonderBreedte(indelingKast.naam)}`}
+                            className="text-[#9A948D] hover:text-[#1C1B19]"
+                          >
+                            <RotateCcw size={11} />
+                          </button>
+                        )}
                         {k.label && <span className="rounded-full bg-[#F3EBDD] px-2 text-[10.5px] text-[#8A6A2E]">{isOpzet ? 'Opzetkast' : 'Hangkast'}</span>}
                         <input
                           value={k.omschrijving}
